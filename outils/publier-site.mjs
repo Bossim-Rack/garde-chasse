@@ -9,5 +9,7 @@ fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace(/(src|href)="(app\.
 git('add', '-A');
 if (!git('status', '--porcelain').trim()) console.log('Rien de nouveau à envoyer.');
 else { git('commit', '-m', message); console.log('✓ Enregistré : ' + message); }
-execFileSync('git', ['push'], { stdio: 'inherit' });
+// première fois : la branche n'est pas encore reliée à GitHub, on la relie en envoyant
+let relie = true; try { git('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'); } catch (e) { relie = false; }
+execFileSync('git', relie ? ['push'] : ['push', '-u', 'origin', 'HEAD'], { stdio: 'inherit' });
 console.log('✓ Envoyé sur GitHub. Le site sera à jour dans 1 à 2 minutes.');
