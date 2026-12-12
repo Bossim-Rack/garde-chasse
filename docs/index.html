@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Garde chasse</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Alegreya:ital,wght@0,500;0,700;0,800;1,500&family=Alegreya+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css?v=mxkwzpod">
+</head>
+<body>
+
+<!-- Connexion -->
+<section id="ecran-connexion" class="connexion" hidden>
+  <div class="cx-carte">
+    <svg class="cx-embleme" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 4 L10 14 V30 C10 45 20 55 32 60 C44 55 54 45 54 30 V14 Z" fill="#1f3a2e" stroke="#c8962e" stroke-width="2.5"/><path d="M32 16 L24 30 H29 L22 42 H30 V50 H34 V42 H42 L35 30 H40 Z" fill="#9bc28a"/><path d="M18 22 C21 18 24 18 26 21 M46 22 C43 18 40 18 38 21" stroke="#c8962e" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+    <h1 id="cx-titre">Garde chasse</h1>
+    <p id="cx-sous" class="cx-sous">Registre du garde forestier</p>
+    <form id="cx-form">
+      <label for="cx-nom">Qui êtes-vous ?</label>
+      <select id="cx-nom" required></select>
+      <label for="cx-mdp">Mot de passe</label>
+      <input id="cx-mdp" type="password" autocomplete="current-password" required>
+      <p id="cx-aide" class="aide"></p>
+      <p id="cx-erreur" class="erreur" role="alert"></p>
+      <button class="btn plein" id="cx-ok">Entrer</button>
+    </form>
+  </div>
+</section>
+
+<!-- Application -->
+<div id="appli" hidden>
+  <header class="barre">
+    <div class="marque">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 4 L10 14 V30 C10 45 20 55 32 60 C44 55 54 45 54 30 V14 Z" fill="#1f3a2e" stroke="#c8962e" stroke-width="3"/><path d="M32 16 L24 30 H29 L22 42 H30 V50 H34 V42 H42 L35 30 H40 Z" fill="#9bc28a"/></svg>
+      <div><b id="titre-appli">Garde chasse</b><small id="sous-appli"></small></div>
+    </div>
+    <nav id="onglets" aria-label="Sections"></nav>
+    <div class="moi"><span id="moi-nom"></span><button class="btn lien" data-act="mdp">Mon mot de passe</button><button class="btn lien" data-act="deconnexion">Se déconnecter</button></div>
+  </header>
+  <main id="page"></main>
+</div>
+
+<!-- Fenêtre -->
+<div id="voile" hidden>
+  <div id="fenetre" role="dialog" aria-modal="true" aria-labelledby="f-titre">
+    <h2 id="f-titre"></h2>
+    <div id="f-corps"></div>
+    <p id="f-erreur" class="erreur" role="alert"></p>
+    <div id="f-boutons"></div>
+  </div>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="config.js?v=mxkwzpod"></script>
+<script src="serveur.js"></script>
+<script src="app.js?v=mxkwzpod"></script>
+</body>
+</html>

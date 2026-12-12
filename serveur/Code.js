@@ -1,0 +1,359 @@
+/**
+ * ============================================================
+ *  GARDE CHASSE — registre d'Enorial, garde forestier
+ *  Tourne sur le serveur Cloudflare « tavernes » (adresse …/garde-chasse),
+ *  données dans la base D1 « tavernes » (tables garde-chasse_lignes / _props / _cache).
+ *  Trois registres : la trésorerie, les chasseurs sous permis (permis à vie),
+ *  les ressources de la compagnie de chasse (prix d'achat / de vente, stock).
+ * ============================================================
+ */
+
+// ---------- Structure de la base ----------
+const TABLES = {
+  Comptes:    ['nom', 'role', 'admin', 'actif', 'mdp_hash', 'mdp_sel'],
+  Chasseurs:  ['id', 'nom', 'race', 'permis', 'delivre_le', 'prix', 'delivre_par', 'statut', 'motif', 'note', 'mouvement'],
+  Ressources: ['id', 'nom', 'categorie', 'prix_achat', 'prix_vente', 'stock', 'seuil', 'actif', 'note'],
+  Mouvements: ['id', 'date', 'type', 'sens', 'montant', 'ressource', 'quantite', 'prix_unitaire', 'tiers', 'libelle', 'par', 'groupe'],
+  Parametres: ['cle', 'valeur']
+};
+const PARAMETRES_DEFAUT_ = { nom: 'Garde chasse', sous_titre: 'Registre du garde forestier', prix_permis: '500', coffre_depart: '0' };
+const RESSOURCES_DEPART_ = [
+  ['Peau de cerf', 'Peaux'], ['Peau de loup', 'Peaux'], ['Peau d\'ours', 'Peaux'], ['Peau de sabre-chat', 'Peaux'], ['Peau de lapin', 'Peaux'],
+  ['Viande de cerf', 'Viandes'], ['Viande de lapin', 'Viandes'], ['Cuissot de chèvre', 'Viandes'], ['Viande d\'ours', 'Viandes'],
+  ['Bois de cerf', 'Trophées'], ['Griffes d\'ours', 'Trophées'], ['Dents de sabre-chat', 'Trophées'], ['Croc de loup', 'Trophées'],
+  ['Flèche de fer', 'Matériel'], ['Arc long', 'Matériel'], ['Piège à mâchoires', 'Matériel'], ['Sel', 'Matériel']
+];
+const DUREE_SESSION_ = 21600;   // 6 h, prolongée à chaque action
+
+// ---------- Point d'entrée ----------
+const PUBLIQUES_ = { etatConnexion: 1, connexion: 1, deconnexion: 1, appel: 1 };
+function doPost(e) {
+  let reponse;
+  try {
+    preparer_();
+    const q = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (!PUBLIQUES_[q.fn]) throw new Error('Fonction inconnue : ' + q.fn);
+    const args = Array.isArray(q.args) ? q.args : [];
+    const data = q.fn === 'etatConnexion' ? etatConnexion() : q.fn === 'connexion' ? connexion(args[0], args[1]) : q.fn === 'deconnexion' ? deconnexion(args[0]) : appel(args[0], args[1], args[2]);
+    reponse = { ok: true, data };
+  } catch (err) {
+    reponse = { ok: false, erreur: String(err && err.message || err) };
+  }
+  return ContentService.createTextOutput(JSON.stringify(reponse)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// ---------- Base ----------
+function classeur_() { return SpreadsheetApp.getActiveSpreadsheet(); }
+/** Crée les onglets manquants (et les colonnes ajoutées depuis), puis les données de départ la première fois. */
+function preparer_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('PRET') === '2') return;
+  const ss = classeur_();
+  Object.keys(TABLES).forEach(n => {
+    const f = ss.getSheetByName(n) || ss.insertSheet(n), cols = TABLES[n];
+    const ent = f.getLastRow() ? f.getRange(1, 1, 1, Math.max(1, f.getLastColumn())).getValues()[0].map(String) : [];
+    if (!ent.length || ent.every(x => !x)) f.getRange(1, 1, 1, cols.length).setValues([cols]);
+    else { const manque = cols.filter(c => ent.indexOf(c) < 0); if (manque.length) f.getRange(1, ent.length + 1, 1, manque.length).setValues([manque]); }
+  });
+  if (!props.getProperty('PRET')) {
+    Object.keys(PARAMETRES_DEFAUT_).forEach(k => ecrire_('Parametres', { cle: k, valeur: PARAMETRES_DEFAUT_[k] }, 'cle'));
+    if (!lire_('Comptes').length) ecrire_('Comptes', { nom: 'Enorial', role: 'Garde forestier', admin: '1', actif: '1', mdp_hash: '', mdp_sel: '' }, 'nom');
+    if (!lire_('Ressources').length) RESSOURCES_DEPART_.forEach(r => ecrire_('Ressources', { id: uid_('r'), nom: r[0], categorie: r[1], prix_achat: '0', prix_vente: '0', stock: '0', seuil: '0', actif: '1', note: '' }));
+  }
+  props.setProperty('PRET', '2');
+}
+/** Lignes d'un onglet en objets ({ colonne: valeur }, _ligne = numéro de ligne). */
+function lire_(table) {
+  const f = classeur_().getSheetByName(table);
+  if (!f || f.getLastRow() < 2) return [];
+  const v = f.getDataRange().getValues(), ent = v[0].map(String);
+  const res = [];
+  for (let i = 1; i < v.length; i++) {
+    if (v[i].every(x => x === '' || x == null)) continue;
+    const o = { _ligne: i + 1 };
+    ent.forEach((c, j) => { if (c) o[c] = v[i][j] instanceof Date ? v[i][j].toISOString() : String(v[i][j] == null ? '' : v[i][j]); });
+    res.push(o);
+  }
+  return res;
+}
+/** Écrit un objet : met à jour la ligne de même clé (id par défaut) ou l'ajoute. */
+function ecrire_(table, o, cle) {
+  cle = cle || 'id';
+  const f = classeur_().getSheetByName(table), ent = f.getRange(1, 1, 1, f.getLastColumn()).getValues()[0].map(String);
+  const ligne = ent.map(c => (c && o[c] != null ? o[c] : ''));
+  let n = o._ligne;
+  if (!n && o[cle]) { const ex = lire_(table).find(x => x[cle] === String(o[cle])); if (ex) n = ex._ligne; }
+  if (n) f.getRange(n, 1, 1, ligne.length).setValues([ligne]);
+  else { f.appendRow(ligne); o._ligne = f.getLastRow(); }
+  return o;
+}
+function supprimer_(table, n) { classeur_().getSheetByName(table).deleteRow(n); }
+const sans_ = o => { const r = Object.assign({}, o); delete r._ligne; delete r.mdp_hash; delete r.mdp_sel; return r; };
+function uid_(p) { return p + Utilities.getUuid().replace(/-/g, '').slice(0, 10); }
+function maintenant_() { return Utilities.formatDate(new Date(), 'Europe/Paris', 'yyyy-MM-dd HH:mm'); }
+function texte_(v, max) { return String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max || 200); }
+function normal_(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim(); }
+function montant_(v, quoi) {
+  const n = Math.round(Number(String(v).replace(',', '.').replace(/\s/g, '')));
+  if (!isFinite(n) || n < 0) throw new Error((quoi || 'Montant') + ' invalide.');
+  if (n > 100000000) throw new Error((quoi || 'Montant') + ' trop élevé.');
+  return n;
+}
+function entier_(v, min, max, quoi) {
+  const n = Math.round(Number(v));
+  if (!isFinite(n) || n < min || n > max) throw new Error((quoi || 'Quantité') + ' invalide.');
+  return n;
+}
+function params_() { const p = Object.assign({}, PARAMETRES_DEFAUT_); lire_('Parametres').forEach(x => { p[x.cle] = x.valeur; }); return p; }
+function solde_() {
+  return (Number(params_().coffre_depart) || 0) + lire_('Mouvements').reduce((t, m) => t + (m.sens === 'entree' ? 1 : m.sens === 'sortie' ? -1 : 0) * (Number(m.montant) || 0), 0);
+}
+function mouvement_(qui, o) {
+  const m = Object.assign({ id: uid_('m'), date: maintenant_(), type: '', sens: '', montant: '0', ressource: '', quantite: '', prix_unitaire: '', tiers: '', libelle: '', par: qui.nom, groupe: '' }, o);
+  m.montant = String(m.montant);
+  return ecrire_('Mouvements', m);
+}
+
+// ---------- Comptes et sessions ----------
+function hacher_(mdp, sel) {
+  let h = String(sel) + '|' + String(mdp);
+  for (let i = 0; i < 300; i++) h = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, h + '|' + sel));
+  return h;
+}
+function verifierMdp_(m) { if (String(m).length < 4) throw new Error('Le mot de passe doit faire au moins 4 caractères.'); }
+/** Avant connexion : nom de l'appli et liste des comptes actifs (sans secret). */
+function etatConnexion() {
+  const p = params_();
+  return { nom: p.nom, sous_titre: p.sous_titre, comptes: lire_('Comptes').filter(c => c.actif === '1').map(c => ({ nom: c.nom, role: c.role, aMdp: !!c.mdp_hash })).sort((a, b) => a.nom.localeCompare(b.nom, 'fr')) };
+}
+function connexion(nom, mdp) {
+  const cache = CacheService.getScriptCache(), cle = 'essais_' + normal_(nom);
+  const essais = Number(cache.get(cle) || 0);
+  if (essais >= 8) throw new Error('Trop d\'essais : réessayez dans quelques minutes.');
+  const c = lire_('Comptes').find(x => x.actif === '1' && normal_(x.nom) === normal_(nom));
+  if (!c) throw new Error('Compte inconnu.');
+  let premiere = false;
+  if (!c.mdp_hash) {
+    // un compte sans mot de passe : seul l'administrateur choisit le sien à sa première connexion, tant qu'aucun administrateur n'est protégé
+    const libre = c.admin === '1' && !lire_('Comptes').some(x => x.actif === '1' && x.admin === '1' && x.mdp_hash);
+    if (!libre) throw new Error('Ce compte n\'a pas encore de mot de passe : demandez à Enorial de vous en donner un.');
+    verifierMdp_(mdp);
+    c.mdp_sel = Utilities.getUuid(); c.mdp_hash = hacher_(mdp, c.mdp_sel); ecrire_('Comptes', c, 'nom'); premiere = true;
+  } else if (hacher_(mdp, c.mdp_sel) !== c.mdp_hash) {
+    cache.put(cle, String(essais + 1), 600);
+    throw new Error('Mot de passe incorrect.');
+  }
+  cache.remove(cle);
+  const jeton = Utilities.getUuid();
+  cache.put('sess_' + jeton, JSON.stringify({ nom: c.nom, emp: c.mdp_hash.slice(0, 16) }), DUREE_SESSION_);
+  return { jeton, premiere, donnees: donnees_(c) };
+}
+function deconnexion(jeton) { CacheService.getScriptCache().remove('sess_' + jeton); return true; }
+function compteDe_(jeton) {
+  const cache = CacheService.getScriptCache(), s = jeton && cache.get('sess_' + jeton);
+  if (!s) throw new Error('SESSION: Votre session a expiré, reconnectez-vous.');
+  const o = JSON.parse(s), c = lire_('Comptes').find(x => x.nom === o.nom && x.actif === '1');
+  if (!c || !c.mdp_hash || c.mdp_hash.slice(0, 16) !== o.emp) throw new Error('SESSION: Votre session a expiré, reconnectez-vous.');
+  cache.put('sess_' + jeton, s, DUREE_SESSION_);
+  return c;
+}
+
+// ---------- Actions ----------
+const ACTIONS_ = {
+  donnees: [0, c => donnees_(c)],
+  monMotDePasse: [0, (c, a) => monMotDePasse_(c, a)],
+  // trésorerie
+  operation: [0, (c, a) => operation_(c, a)],
+  ajusterCoffre: [1, (c, a) => ajusterCoffre_(c, a)],
+  annulerMouvement: [1, (c, a) => annulerMouvement_(c, a)],
+  // chasseurs
+  delivrerPermis: [0, (c, a) => delivrerPermis_(c, a)],
+  modifierChasseur: [0, (c, a) => modifierChasseur_(c, a)],
+  statutPermis: [1, (c, a) => statutPermis_(c, a)],
+  // ressources
+  enregistrerRessource: [0, (c, a) => enregistrerRessource_(c, a)],
+  supprimerRessource: [1, (c, a) => supprimerRessource_(c, a)],
+  echange: [0, (c, a) => echange_(c, a)],
+  inventaire: [0, (c, a) => inventaire_(c, a)],
+  // administration
+  enregistrerCompte: [1, (c, a) => enregistrerCompte_(c, a)],
+  parametres: [1, (c, a) => parametres_(c, a)]
+};
+function appel(jeton, action, args) {
+  const def = ACTIONS_[action];
+  if (!def) throw new Error('Action inconnue : ' + action);
+  const c = compteDe_(jeton);
+  if (def[0] && c.admin !== '1') throw new Error('Réservé à l\'administrateur.');
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try { return def[1](c, args || {}); } finally { lock.releaseLock(); }
+}
+function donnees_(c) {
+  const p = params_();
+  return {
+    moi: { nom: c.nom, role: c.role, admin: c.admin === '1' },
+    params: { nom: p.nom, sous_titre: p.sous_titre, prix_permis: Number(p.prix_permis) || 0, coffre_depart: Number(p.coffre_depart) || 0 },
+    solde: solde_(),
+    chasseurs: lire_('Chasseurs').map(sans_),
+    ressources: lire_('Ressources').map(r => Object.assign(sans_(r), { prix_achat: Number(r.prix_achat) || 0, prix_vente: Number(r.prix_vente) || 0, stock: Number(r.stock) || 0, seuil: Number(r.seuil) || 0 })),
+    mouvements: lire_('Mouvements').map(m => Object.assign(sans_(m), { montant: Number(m.montant) || 0, quantite: m.quantite === '' ? '' : Number(m.quantite), prix_unitaire: m.prix_unitaire === '' ? '' : Number(m.prix_unitaire) })).reverse(),
+    comptes: c.admin === '1' ? lire_('Comptes').map(x => Object.assign(sans_(x), { aMdp: !!x.mdp_hash })) : []
+  };
+}
+function monMotDePasse_(c, a) {
+  if (hacher_(a.ancien, c.mdp_sel) !== c.mdp_hash) throw new Error('Mot de passe actuel incorrect.');
+  verifierMdp_(a.nouveau);
+  c.mdp_sel = Utilities.getUuid(); c.mdp_hash = hacher_(a.nouveau, c.mdp_sel); ecrire_('Comptes', c, 'nom');
+  return { jeton: null, ok: true };
+}
+
+// Trésorerie : recette ou dépense libre
+function operation_(c, a) {
+  const sens = a.sens === 'sortie' ? 'sortie' : 'entree', m = montant_(a.montant);
+  if (!m) throw new Error('Indiquez un montant.');
+  const lib = texte_(a.libelle, 120);
+  if (!lib) throw new Error('Indiquez le motif.');
+  mouvement_(c, { type: sens === 'entree' ? 'recette' : 'depense', sens, montant: m, tiers: texte_(a.tiers, 80), libelle: lib });
+  return donnees_(c);
+}
+/** Le coffre réel ne correspond pas au registre : on note l'écart. */
+function ajusterCoffre_(c, a) {
+  const reel = montant_(a.reel, 'Montant du coffre'), ecart = reel - solde_();
+  if (!ecart) throw new Error('Le coffre correspond déjà au registre.');
+  mouvement_(c, { type: 'ajustement', sens: ecart > 0 ? 'entree' : 'sortie', montant: Math.abs(ecart), libelle: 'Ajustement du coffre' + (texte_(a.motif, 120) ? ' — ' + texte_(a.motif, 120) : '') });
+  return donnees_(c);
+}
+/** Annule un mouvement d'argent ou un échange (remet le stock comme avant). */
+function annulerMouvement_(c, a) {
+  const tous = lire_('Mouvements'), m = tous.find(x => x.id === String(a.id));
+  if (!m) throw new Error('Mouvement introuvable.');
+  const groupe = m.groupe ? tous.filter(x => x.groupe === m.groupe) : [m];
+  if (groupe.some(x => x.type === 'permis')) throw new Error('Un permis se retire depuis la fiche du chasseur.');
+  const res = lire_('Ressources');
+  groupe.forEach(x => {
+    const r = x.ressource && res.find(y => y.id === x.ressource);
+    if (r && x.quantite !== '') {
+      const q = Number(x.quantite) || 0, d = x.type === 'achat' ? -q : x.type === 'vente' ? q : x.type === 'inventaire' ? -q : 0;
+      r.stock = String(Math.max(0, (Number(r.stock) || 0) + d)); ecrire_('Ressources', r);
+    }
+  });
+  groupe.sort((p, q) => q._ligne - p._ligne).forEach(x => supprimer_('Mouvements', x._ligne));
+  return donnees_(c);
+}
+
+// Chasseurs et permis (à vie)
+function prochainNumero_() {
+  const n = lire_('Chasseurs').reduce((m, x) => Math.max(m, Number(String(x.permis).replace(/\D/g, '')) || 0), 0) + 1;
+  return 'P-' + String(n).padStart(4, '0');
+}
+function delivrerPermis_(c, a) {
+  const nom = texte_(a.nom, 60);
+  if (!nom) throw new Error('Indiquez le nom du chasseur.');
+  if (lire_('Chasseurs').some(x => normal_(x.nom) === normal_(nom) && x.statut !== 'retire')) throw new Error(nom + ' a déjà un permis de chasse.');
+  const prix = a.prix === '' || a.prix == null ? Number(params_().prix_permis) || 0 : montant_(a.prix, 'Prix du permis');
+  const ch = { id: uid_('c'), nom, race: texte_(a.race, 40), permis: prochainNumero_(), delivre_le: maintenant_().slice(0, 10), prix: String(prix), delivre_par: c.nom, statut: 'valide', motif: '', note: texte_(a.note, 300), mouvement: '' };
+  if (prix > 0) ch.mouvement = mouvement_(c, { type: 'permis', sens: 'entree', montant: prix, tiers: nom, libelle: 'Permis de chasse ' + ch.permis + ' — ' + nom }).id;
+  ecrire_('Chasseurs', ch);
+  return Object.assign(donnees_(c), { nouveau: ch.id });
+}
+function modifierChasseur_(c, a) {
+  const ch = lire_('Chasseurs').find(x => x.id === String(a.id));
+  if (!ch) throw new Error('Chasseur introuvable.');
+  const nom = texte_(a.nom, 60);
+  if (!nom) throw new Error('Indiquez le nom du chasseur.');
+  Object.assign(ch, { nom, race: texte_(a.race, 40), note: texte_(a.note, 300) });
+  ecrire_('Chasseurs', ch);
+  return donnees_(c);
+}
+/** Retirer un permis (avec motif) ou le rendre. Le prix payé reste acquis. */
+function statutPermis_(c, a) {
+  const ch = lire_('Chasseurs').find(x => x.id === String(a.id));
+  if (!ch) throw new Error('Chasseur introuvable.');
+  if (a.statut === 'retire') { ch.statut = 'retire'; ch.motif = texte_(a.motif, 200) || 'Sans motif'; }
+  else {
+    if (lire_('Chasseurs').some(x => x.id !== ch.id && normal_(x.nom) === normal_(ch.nom) && x.statut !== 'retire')) throw new Error(ch.nom + ' a déjà un autre permis valide.');
+    ch.statut = 'valide'; ch.motif = '';
+  }
+  ecrire_('Chasseurs', ch);
+  return donnees_(c);
+}
+
+// Ressources de la compagnie de chasse
+function enregistrerRessource_(c, a) {
+  const tous = lire_('Ressources'), ex = a.id ? tous.find(x => x.id === String(a.id)) : null;
+  if (a.id && !ex) throw new Error('Ressource introuvable.');
+  const nom = texte_(a.nom, 60);
+  if (!nom) throw new Error('Donnez un nom à la ressource.');
+  if (tous.some(x => x !== ex && normal_(x.nom) === normal_(nom))) throw new Error('« ' + nom + ' » existe déjà.');
+  const r = ex || { id: uid_('r'), stock: '0', actif: '1' };
+  Object.assign(r, { nom, categorie: texte_(a.categorie, 40) || 'Divers', prix_achat: String(montant_(a.prix_achat || 0, 'Prix d\'achat')), prix_vente: String(montant_(a.prix_vente || 0, 'Prix de vente')), seuil: String(entier_(a.seuil || 0, 0, 1000000, 'Seuil')), note: texte_(a.note, 300) });
+  if (!ex && a.stock) r.stock = String(entier_(a.stock, 0, 10000000, 'Stock'));
+  ecrire_('Ressources', r);
+  return donnees_(c);
+}
+function supprimerRessource_(c, a) {
+  const r = lire_('Ressources').find(x => x.id === String(a.id));
+  if (!r) throw new Error('Ressource introuvable.');
+  if (lire_('Mouvements').some(m => m.ressource === r.id)) { r.actif = ''; ecrire_('Ressources', r); }   // gardée pour l'historique
+  else supprimer_('Ressources', r._ligne);
+  return donnees_(c);
+}
+/** Achat ou vente de plusieurs ressources : prix de la fiche (ou prix négocié), stock et trésorerie mis à jour. */
+function echange_(c, a) {
+  const sens = a.sens === 'vente' ? 'vente' : 'achat', res = lire_('Ressources');
+  const lignes = (Array.isArray(a.lignes) ? a.lignes : []).filter(l => l && Number(l.quantite) > 0);
+  if (!lignes.length) throw new Error('Ajoutez au moins une ressource avec une quantité.');
+  const vus = {}, faits = [];
+  lignes.forEach(l => {
+    const r = res.find(x => x.id === String(l.id) && x.actif === '1');
+    if (!r) throw new Error('Ressource introuvable.');
+    if (vus[r.id]) throw new Error('« ' + r.nom + ' » apparaît deux fois.');
+    vus[r.id] = 1;
+    const q = entier_(l.quantite, 1, 10000000), pu = l.prix === '' || l.prix == null ? Number(sens === 'achat' ? r.prix_achat : r.prix_vente) || 0 : montant_(l.prix, 'Prix');
+    if (sens === 'vente' && q > (Number(r.stock) || 0)) throw new Error('Stock insuffisant pour « ' + r.nom + ' » : ' + r.stock + ' en stock.');
+    faits.push({ r, q, pu });
+  });
+  const total = faits.reduce((t, f) => t + f.q * f.pu, 0);
+  if (sens === 'achat' && a.verifierCoffre && total > solde_()) throw new Error('Le coffre ne contient que ' + solde_() + ' septimes.');
+  const groupe = uid_('g'), tiers = texte_(a.tiers, 80);
+  faits.forEach(f => {
+    f.r.stock = String((Number(f.r.stock) || 0) + (sens === 'achat' ? f.q : -f.q)); ecrire_('Ressources', f.r);
+    mouvement_(c, { type: sens, sens: sens === 'achat' ? 'sortie' : 'entree', montant: f.q * f.pu, ressource: f.r.id, quantite: f.q, prix_unitaire: f.pu, tiers, libelle: (sens === 'achat' ? 'Achat' : 'Vente') + ' — ' + f.r.nom + ' × ' + f.q, groupe });
+  });
+  return donnees_(c);
+}
+/** Inventaire : on note la quantité réellement comptée (sans argent). */
+function inventaire_(c, a) {
+  const res = lire_('Ressources'), lignes = Array.isArray(a.lignes) ? a.lignes : [];
+  const groupe = uid_('g');
+  let n = 0;
+  lignes.forEach(l => {
+    const r = res.find(x => x.id === String(l.id));
+    if (!r) return;
+    const q = entier_(l.stock, 0, 10000000, 'Stock'), avant = Number(r.stock) || 0;
+    if (q === avant) return;
+    r.stock = String(q); ecrire_('Ressources', r); n++;
+    mouvement_(c, { type: 'inventaire', sens: '', montant: 0, ressource: r.id, quantite: q - avant, libelle: 'Inventaire — ' + r.nom + ' : ' + avant + ' → ' + q + (texte_(a.motif, 120) ? ' (' + texte_(a.motif, 120) + ')' : ''), groupe });
+  });
+  if (!n) throw new Error('Aucune quantité n\'a changé.');
+  return donnees_(c);
+}
+
+// Administration
+function enregistrerCompte_(c, a) {
+  const tous = lire_('Comptes'), ex = a.ancien ? tous.find(x => x.nom === String(a.ancien)) : null;
+  const nom = texte_(a.nom, 40);
+  if (!nom) throw new Error('Indiquez un nom.');
+  if (tous.some(x => x !== ex && normal_(x.nom) === normal_(nom))) throw new Error('Ce nom est déjà pris.');
+  const o = ex || { mdp_hash: '', mdp_sel: '' };
+  if (ex && ex.nom === c.nom && (a.admin !== true || a.actif === false)) throw new Error('Vous ne pouvez pas retirer vos propres droits.');
+  Object.assign(o, { nom, role: texte_(a.role, 40) || 'Garde', admin: a.admin ? '1' : '', actif: a.actif === false ? '' : '1' });
+  if (a.mdp) { verifierMdp_(a.mdp); o.mdp_sel = Utilities.getUuid(); o.mdp_hash = hacher_(a.mdp, o.mdp_sel); }
+  if (ex && ex.nom !== nom) { supprimer_('Comptes', ex._ligne); delete o._ligne; }
+  ecrire_('Comptes', o, 'nom');
+  return donnees_(c.nom === (ex && ex.nom) ? o : c);
+}
+function parametres_(c, a) {
+  const p = { nom: texte_(a.nom, 60) || PARAMETRES_DEFAUT_.nom, sous_titre: texte_(a.sous_titre, 80), prix_permis: String(montant_(a.prix_permis || 0, 'Prix du permis')), coffre_depart: String(montant_(a.coffre_depart || 0, 'Coffre de départ')) };
+  Object.keys(p).forEach(k => ecrire_('Parametres', { cle: k, valeur: p[k] }, 'cle'));
+  return donnees_(c);
+}

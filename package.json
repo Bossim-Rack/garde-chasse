@@ -1,0 +1,14 @@
+{
+  "name": "garde-chasse",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Garde chasse — registre d'Enorial, garde forestier : site sur GitHub Pages (docs/) + branche « garde-chasse » du serveur Cloudflare des tavernes (publié depuis le dossier palais-gourmandises).",
+  "type": "module",
+  "scripts": {
+    "api:publier": "cd ../../palais-gourmandises && npm run api:publier",
+    "site:publier": "node outils/publier-site.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
