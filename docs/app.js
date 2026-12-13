@@ -144,7 +144,7 @@
     const ent = l.reduce((s, m) => s + (m.sens === 'entree' ? m.montant : 0), 0), sor = l.reduce((s, m) => s + (m.sens === 'sortie' ? m.montant : 0), 0);
     const types = ['', 'recette', 'depense', 'permis', 'achat', 'vente', 'ajustement', 'inventaire'];
     $('page').innerHTML = entete('Trésorerie', 'Chaque entrée et chaque sortie du coffre. Permis, achats et ventes s\'y inscrivent tout seuls.',
-      '<button class="btn vert" data-act="op" data-v="entree">+ Recette</button><button class="btn cuir" data-act="op" data-v="sortie">− Dépense</button>' + (admin ? '<button class="btn" data-act="coffre">Ajuster le coffre</button>' : '')) +
+      '<button class="btn vert" data-act="op" data-v="entree">+ Recette</button><button class="btn cuir" data-act="op" data-v="sortie">− Dépense</button>' + '<button class="btn" data-act="coffre">⚖ Ajustement du coffre</button>') +
       '<div class="chiffres"><div class="chiffre coffre"><b>' + esc(fmtS(d.solde)) + '</b><small>dans le coffre</small></div><div class="chiffre"><b class="plus">+ ' + esc(fmtS(ent)) + '</b><small>entrées (selon le filtre)</small></div><div class="chiffre"><b class="moins">− ' + esc(fmtS(sor)) + '</b><small>sorties (selon le filtre)</small></div></div>' +
       '<div class="filtres">' + types.map(x => '<button data-act="filtre" data-k="tt" data-v="' + x + '" class="' + (x === t ? 'on' : '') + '">' + (x ? TYPES[x] : 'Tout') + '</button>').join('') + '</div>' +
       '<section class="bloc"><h2>Registre <small>' + l.length + ' ligne' + (l.length > 1 ? 's' : '') + '</small></h2><div style="padding:0 16px 10px"><input id="tq" type="search" placeholder="Chercher un motif, un nom…" value="' + esc(S.f.tq || '') + '"></div>' + (l.length ? tableMvt(l, admin) : vide('Aucun mouvement.')) + '</section>';
@@ -175,7 +175,7 @@
     return '<section class="bloc honneur"><h2>Tableau d\'honneur des chasseurs <span class="mois-nav"><button class="btn petit" data-act="hm" data-v="-1" aria-label="Mois précédent">‹</button><b>' + esc(nomMois(mois)) + '</b><button class="btn petit" data-act="hm" data-v="1" aria-label="Mois suivant"' + (mois >= moisCourant() ? ' disabled' : '') + '>›</button></span></h2>' +
       (l.length ? '<div class="podium">' + ordre.filter(i => haut[i]).map(i => place(haut[i], i)).join('') + '</div>' +
         (reste.length ? '<div class="defile"><table><tbody>' + reste.map((x, i) => '<tr><td class="num meta">' + (i + 4) + '</td><td><b>' + esc(x.c.nom) + '</b> <span class="meta">' + esc(detail(x)) + '</span></td><td class="num">' + fmtN(x.pieces) + ' pièces</td><td class="num"><b>' + esc(fmtS(x.valeur)) + '</b></td></tr>').join('') + '</tbody></table></div>' : '') +
-        '<p class="aide" style="padding:0 18px 14px">Classement selon la valeur du gibier racheté par la compagnie ce mois-là (Ressources → Acheter → « Gibier rapporté par un chasseur »).</p>'
+        '<p class="aide" style="padding:0 18px 14px">Classement selon la valeur du gibier racheté par la compagnie ce mois-là.</p>'
         : '<p class="vide">Aucun gibier racheté aux chasseurs en ' + esc(nomMois(mois)) + '. Lors d\'un achat, choisissez le chasseur qui rapporte son gibier.</p>') + '</section>';
   }
   R.chasseurs = () => {
@@ -192,7 +192,7 @@
         '<tr' + (c.statut === 'retire' ? ' class="eteint"' : '') + '><td><span class="num-permis">' + esc(c.permis) + '</span></td><td><b>' + esc(c.nom) + '</b>' + (c.race ? ' <span class="meta">' + esc(c.race) + '</span>' : '') + (c.note ? '<br><span class="meta">' + esc(c.note) + '</span>' : '') + '</td>' +
         '<td>' + esc(fmtD(c.delivre_le)) + '</td><td class="meta">' + esc(c.delivre_par) + '</td><td class="num">' + esc(fmtS(c.prix)) + '</td>' +
         '<td>' + (c.statut === 'retire' ? '<span class="pastille retire" title="' + esc(c.motif) + '">Retiré</span><br><span class="meta">' + esc(c.motif) + '</span>' : '<span class="pastille ok">Valide à vie</span>') + '</td>' +
-        '<td class="act">' + (c.statut !== 'retire' ? '<button class="btn petit" data-act="gibier" data-id="' + esc(c.id) + '" title="Racheter son gibier">Gibier</button> ' : '') + '<button class="btn petit" data-act="voirPermis" data-id="' + esc(c.id) + '">Permis</button> <button class="btn petit" data-act="chasseur" data-id="' + esc(c.id) + '">Modifier</button>' + (admin ? ' <button class="btn petit' + (c.statut === 'retire' ? '' : ' danger') + '" data-act="statut" data-id="' + esc(c.id) + '">' + (c.statut === 'retire' ? 'Rétablir' : 'Retirer') + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>'
+        '<td class="act"><button class="btn petit" data-act="voirPermis" data-id="' + esc(c.id) + '">Permis</button> <button class="btn petit" data-act="chasseur" data-id="' + esc(c.id) + '">Modifier</button>' + (admin ? ' <button class="btn petit' + (c.statut === 'retire' ? '' : ' danger') + '" data-act="statut" data-id="' + esc(c.id) + '">' + (c.statut === 'retire' ? 'Rétablir' : 'Retirer') + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>'
         : vide(d.chasseurs.length ? 'Aucun chasseur ne correspond.' : 'Aucun permis délivré. Cliquez sur « + Délivrer un permis ».')) + '</section>';
     brancherRecherche('cq');
   };
@@ -298,8 +298,9 @@
       boutons: [{ t: 'Annuler' }, { t: 'Enregistrer', cls: sens === 'entree' ? 'vert' : 'cuir', f: async () => { maj(await api('operation', { sens, montant: val('op-m'), tiers: val('op-t'), libelle: val('op-l') })); toast(sens === 'entree' ? 'Recette enregistrée.' : 'Dépense enregistrée.'); } }] });
   }
   function ouvrirCoffre() {
-    fenetre({ titre: 'Ajuster le coffre', html: '<p class="aide">D\'après le registre, le coffre contient <b>' + esc(fmtS(S.d.solde)) + '</b>. Indiquez ce qu\'il contient vraiment : l\'écart est noté dans le registre.</p>' +
-      champ('co-r', 'Montant réellement dans le coffre', S.d.solde, 'type="number" min="0" step="1" inputmode="numeric"') + champ('co-m', 'Motif (facultatif)', '', 'maxlength="120"'),
+    fenetre({ titre: 'Ajustement du coffre', html: '<p class="aide">D\'après le registre, le coffre contient <b>' + esc(fmtS(S.d.solde)) + '</b>. Indiquez ce qu\'il contient vraiment : l\'écart est noté dans le registre.</p>' +
+      champ('co-r', 'Montant réellement dans le coffre', S.d.solde, 'type="number" min="0" step="1" inputmode="numeric"') + '<p class="total" id="co-e"></p>' + champ('co-m', 'Motif (facultatif)', '', 'maxlength="120" placeholder="Ex. : comptage du soir, erreur de rendu de monnaie"'),
+      ouvert: () => { const f = () => { const e = num(val('co-r')) - S.d.solde; $('co-e').innerHTML = !e ? '<small>Le coffre correspond au registre.</small>' : '<span class="' + (e > 0 ? 'plus' : 'moins') + '">' + (e > 0 ? '+ ' : '− ') + esc(fmtS(Math.abs(e))) + '</span><small>' + (e > 0 ? 'de plus que le registre (notée en entrée)' : 'de moins que le registre (notée en sortie)') + '</small>'; }; $('co-r').addEventListener('input', f); f(); },
       boutons: [{ t: 'Annuler' }, { t: 'Ajuster', cls: 'plein', f: async () => { maj(await api('ajusterCoffre', { reel: val('co-r'), motif: val('co-m') })); toast('Coffre ajusté.'); } }] });
   }
   function ouvrirPermis() {

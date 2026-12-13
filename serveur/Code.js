@@ -166,7 +166,7 @@ const ACTIONS_ = {
   monMotDePasse: [0, (c, a) => monMotDePasse_(c, a)],
   // trésorerie
   operation: [0, (c, a) => operation_(c, a)],
-  ajusterCoffre: [1, (c, a) => ajusterCoffre_(c, a)],
+  ajusterCoffre: [0, (c, a) => ajusterCoffre_(c, a)],
   annulerMouvement: [1, (c, a) => annulerMouvement_(c, a)],
   // chasseurs
   delivrerPermis: [0, (c, a) => delivrerPermis_(c, a)],
