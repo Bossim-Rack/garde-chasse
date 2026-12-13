@@ -201,11 +201,8 @@
     const d = S.d, admin = d.moi.admin, q = normal(S.f.rq || ''), tout = d.ressources.filter(r => r.actif === '1');
     const l = tout.filter(r => !q || normal(r.nom + ' ' + r.categorie).indexOf(q) >= 0);
     const cats = [...new Set(l.map(r => r.categorie || 'Divers'))].sort((a, b) => a.localeCompare(b, 'fr'));
-    const valeur = tout.reduce((t, r) => t + r.stock * r.prix_vente, 0), cout = tout.reduce((t, r) => t + r.stock * r.prix_achat, 0);
-    const sansPrix = tout.filter(r => !r.prix_achat || !r.prix_vente || !r.prix_vente_hb).length;
     $('page').innerHTML = entete('Ressources de la compagnie', 'Ce que la compagnie de chasse achète et revend. Chaque ressource a un prix d\'achat et deux prix de vente : à la Brèche et hors Brèche.',
       '<button class="btn cuir" data-act="echange" data-v="achat">Acheter</button><button class="btn vert" data-act="echange" data-v="vente">Vendre</button><button class="btn" data-act="inventaire">Inventaire</button><button class="btn" data-act="capture">📷 Depuis une capture</button><button class="btn plein" data-act="ressource">+ Ressource</button>') +
-      '<div class="chiffres"><div class="chiffre"><b>' + fmtN(tout.reduce((t, r) => t + r.stock, 0)) + '</b><small>pièces en stock (' + tout.length + ' ressources)</small></div><div class="chiffre"><b>' + esc(fmtS(valeur)) + '</b><small>valeur du stock (vente à la Brèche)</small></div><div class="chiffre"><b>' + esc(fmtS(tout.reduce((t, r) => t + r.stock * r.prix_vente_hb, 0))) + '</b><small>valeur du stock (vente hors Brèche)</small></div>' + (sansPrix ? '<div class="chiffre alerte"><b>' + sansPrix + '</b><small>ressource(s) avec un prix manquant</small></div>' : '') + '</div>' +
       '<section class="bloc"><div style="padding:12px 16px 10px"><input id="rq" type="search" placeholder="Chercher une ressource…" value="' + esc(S.f.rq || '') + '"></div>' +
       (l.length ? '<div class="defile"><table><thead><tr><th>Ressource</th><th class="num">Stock</th><th class="num">Prix d\'achat</th><th class="num">Vente Brèche</th><th class="num">Vente hors Brèche</th><th class="num">Valeur du stock<br><small>(Brèche)</small></th><th></th></tr></thead><tbody>' +
         cats.map(c => { const lc = l.filter(r => (r.categorie || 'Divers') === c).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
@@ -319,45 +316,39 @@
     const c = S.d.chasseurs.find(x => x.id === id); if (!c) return;
     fenetre({ titre: 'Permis de chasse', html: '<div class="permis"><span class="no">' + esc(c.permis) + '</span><h3>' + esc(S.d.params.nom) + '</h3><p class="meta" style="margin:2px 0 0">Permis de chasse — valable à vie</p>' +
       '<dl><dt>Titulaire</dt><dd>' + esc(c.nom) + '</dd>' + (c.race ? '<dt>Race</dt><dd>' + esc(c.race) + '</dd>' : '') + '<dt>Délivré le</dt><dd>' + esc(fmtD(c.delivre_le)) + '</dd><dt>Par</dt><dd>' + esc(c.delivre_par) + '</dd><dt>Statut</dt><dd>' + (c.statut === 'retire' ? '<span class="pastille retire">Retiré</span> ' + esc(c.motif) : '<span class="pastille ok">Valide</span>') + '</dd></dl></div>',
-      boutons: [{ t: '🖨 Imprimer / PDF', cls: 'plein gauche', f: async () => { imprimerPermis(c.id); return false; } }, { t: 'Copier le texte', f: async () => { try { await navigator.clipboard.writeText(textePermis(c)); toast('Texte du permis copié.'); } catch (e) { throw new Error('Copie impossible dans ce navigateur.'); } return false; } }, { t: 'Fermer' }] });
+      boutons: [{ t: '⬇ Télécharger le PDF', cls: 'plein gauche', f: async () => { await telechargerPermis(c.id); return false; } }, { t: 'Copier le texte', f: async () => { try { await navigator.clipboard.writeText(textePermis(c)); toast('Texte du permis copié.'); } catch (e) { throw new Error('Copie impossible dans ce navigateur.'); } return false; } }, { t: 'Fermer' }] });
   }
-  /** Le permis en parchemin elfique, dans une fenêtre à imprimer (« Enregistrer en PDF » dans la boîte d'impression). */
-  function imprimerPermis(id) {
-    const c = S.d.chasseurs.find(x => x.id === id); if (!c) return;
-    const w = window.open('', '_blank');
-    if (!w) return toast('Autorisez les fenêtres surgissantes pour imprimer le permis.', true);
+  // ---------- Permis en PDF (parchemin elfique) : dessiné dans la page, photographié, mis dans un A4 ----------
+  const PDF_LIBS = ['https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'];
+  const chargerScript = src => new Promise((ok, ko) => { if (document.querySelector('script[src="' + src + '"]')) return ok();
+    const s = document.createElement('script'); s.src = src; s.onload = () => ok(); s.onerror = () => { s.remove(); ko(new Error('Le générateur de PDF n\'a pas pu être chargé. Vérifiez votre connexion puis réessayez.')); }; document.head.appendChild(s); });
+  function htmlPermis(c) {
     const d = new Date(c.delivre_le + 'T12:00:00'), date = isNaN(d) ? fmtD(c.delivre_le) : d.getDate() + (d.getDate() === 1 ? 'er' : '') + ' ' + MOIS[d.getMonth()] + ' ' + d.getFullYear();
-    const feuille = '<svg viewBox="0 0 40 40"><path d="M20 3 C30 11 30 27 20 37 C10 27 10 11 20 3 Z" fill="#7fa36f"/><path d="M20 5 V35 M20 13 L15 10 M20 19 L13 15 M20 25 L14 22 M20 13 L25 10 M20 19 L27 15 M20 25 L26 22" stroke="#3f5f3a" stroke-width="1" fill="none" stroke-linecap="round"/></svg>';
-    w.document.write('<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>Permis de chasse ' + esc(c.permis) + ' — ' + esc(c.nom) + '</title>' +
-      '<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700&family=Cinzel:wght@500;700&family=Cormorant+Garamond:ital,wght@1,500;1,600&family=Pinyon+Script&display=swap" rel="stylesheet">' +
-      '<style>@page{size:A4;margin:0}*{box-sizing:border-box}html,body{margin:0}body{width:210mm;height:297mm;-webkit-print-color-adjust:exact;print-color-adjust:exact;color:#3a2a14;font-family:"Cormorant Garamond",Georgia,serif;font-style:italic;' +
-      'background:radial-gradient(ellipse at 50% 40%,#fbf3dc 0,#f1e2bb 55%,#d9bf86 100%);position:relative}' +
-      'body::before{content:"";position:absolute;inset:0;opacity:.35;background:url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'300\' height=\'300\'%3E%3Cfilter id=\'n\'%3E%3CfeTurbulence baseFrequency=\'.8\' numOctaves=\'3\'/%3E%3CfeColorMatrix values=\'0 0 0 0 .45 0 0 0 0 .33 0 0 0 0 .15 0 0 0 .5 0\'/%3E%3C/filter%3E%3Crect width=\'100%25\' height=\'100%25\' filter=\'url(%23n)\'/%3E%3C/svg%3E")}' +
-      '.cadre{position:absolute;inset:12mm;border:1.5pt solid #a47f32;border-radius:6mm}.cadre::after{content:"";position:absolute;inset:2.5mm;border:.6pt solid rgba(164,127,50,.6);border-radius:4.5mm}' +
-      '.coin{position:absolute;width:20mm;height:20mm}.coin svg{width:100%;height:100%}.c1{top:8mm;left:8mm;transform:rotate(-45deg)}.c2{top:8mm;right:8mm;transform:rotate(45deg)}.c3{bottom:8mm;left:8mm;transform:rotate(-135deg)}.c4{bottom:8mm;right:8mm;transform:rotate(135deg)}' +
-      '.page{position:relative;height:297mm;padding:30mm 28mm 22mm;text-align:center;display:flex;flex-direction:column}' +
-      '.embleme{width:30mm;height:30mm;margin:0 auto 4mm}h1{font-family:"Cinzel Decorative",serif;font-style:normal;font-size:26pt;margin:0;color:#2f4a2c;letter-spacing:.02em}' +
-      '.sous{font-family:Cinzel,serif;font-style:normal;font-size:11pt;letter-spacing:.2em;color:#7a5a22;margin:2mm 0 0}.orn{color:#a47f32;font-style:normal;font-size:16pt;margin:5mm 0}' +
-      '.no{font-family:Cinzel,serif;font-style:normal;font-weight:700;color:#8a4b22;font-size:13pt;letter-spacing:.12em}' +
-      'p{font-size:15.5pt;line-height:1.6;margin:0 0 4mm}.nom{font-family:"Cinzel Decorative",serif;font-style:normal;font-size:24pt;color:#2f4a2c;margin:4mm 0 2mm;display:block}' +
-      '.vie{display:inline-block;margin-top:3mm;padding:1.5mm 7mm;border:1pt solid #a47f32;border-radius:20mm;font-family:Cinzel,serif;font-style:normal;font-size:10.5pt;letter-spacing:.15em;color:#5a4318}' +
-      '.retire{color:#8b2a1e;border-color:#8b2a1e}' +
-      '.bas{margin-top:auto;display:flex;justify-content:space-between;align-items:flex-end}' +
-      '.sceau{width:40mm;height:40mm;border:1pt dashed rgba(122,90,34,.7);border-radius:50%;display:grid;place-items:center;font-size:10.5pt;color:rgba(90,67,24,.8);line-height:1.3}' +
-      '.sig{width:80mm}.sig .main{font-family:"Pinyon Script",cursive;font-style:normal;font-size:38pt;color:#2b2140;display:block;transform:rotate(-4deg);margin-bottom:-1mm}' +
-      '.sig .trait{border-top:.8pt solid rgba(58,42,20,.7);padding-top:2mm;font-size:12pt;line-height:1.35}.sig .trait b{font-family:Cinzel,serif;font-style:normal;font-weight:500;letter-spacing:.06em;display:block}' +
-      '.imprimer{position:fixed;top:10px;right:10px;font:600 14px system-ui;padding:10px 16px;border-radius:999px;border:1px solid #a47f32;background:#2f4a2c;color:#f3e3b0;cursor:pointer}@media print{.imprimer{display:none}}</style></head><body>' +
-      '<div class="cadre"></div>' + [1, 2, 3, 4].map(i => '<div class="coin c' + i + '">' + feuille + '</div>').join('') +
-      '<div class="page"><svg class="embleme" viewBox="0 0 64 64"><circle cx="32" cy="32" r="29" fill="#21402f" stroke="#a47f32" stroke-width="1.6"/><circle cx="32" cy="32" r="25" fill="none" stroke="#c9a24b" stroke-width=".6" stroke-dasharray="1 3"/><path d="M32 12 C44 22 44 38 32 52 C20 38 20 22 32 12 Z" fill="#8fbf95"/><path d="M32 14 V50 M32 24 L26 20 M32 31 L24 26 M32 38 L25 34 M32 24 L38 20 M32 31 L40 26 M32 38 L39 34" stroke="#21402f" stroke-width="1.4" fill="none" stroke-linecap="round"/><path d="M46 14 A10 10 0 1 0 50 26 A8 8 0 1 1 46 14 Z" fill="#ecdcaa"/></svg>' +
+    const feuille = '<svg xmlns="http://www.w3.org/2000/svg" width="76" height="76" viewBox="0 0 40 40"><path d="M20 3 C30 11 30 27 20 37 C10 27 10 11 20 3 Z" fill="#7fa36f"/><path d="M20 5 V35 M20 13 L15 10 M20 19 L13 15 M20 25 L14 22 M20 13 L25 10 M20 19 L27 15 M20 25 L26 22" stroke="#3f5f3a" stroke-width="1" fill="none" stroke-linecap="round"/></svg>';
+    const retire = c.statut === 'retire';
+    return '<div class="grain"></div><div class="cadre"><div class="cadre2"></div></div>' + [1, 2, 3, 4].map(i => '<div class="coin c' + i + '">' + feuille + '</div>').join('') +
+      '<div class="page"><div class="embleme"><svg xmlns="http://www.w3.org/2000/svg" width="113" height="113" viewBox="0 0 64 64"><circle cx="32" cy="32" r="29" fill="#21402f" stroke="#a47f32" stroke-width="1.6"/><circle cx="32" cy="32" r="25" fill="none" stroke="#c9a24b" stroke-width=".6" stroke-dasharray="1 3"/><path d="M32 12 C44 22 44 38 32 52 C20 38 20 22 32 12 Z" fill="#8fbf95"/><path d="M32 14 V50 M32 24 L26 20 M32 31 L24 26 M32 38 L25 34 M32 24 L38 20 M32 31 L40 26 M32 38 L39 34" stroke="#21402f" stroke-width="1.4" fill="none" stroke-linecap="round"/><path d="M46 14 A10 10 0 1 0 50 26 A8 8 0 1 1 46 14 Z" fill="#ecdcaa"/></svg></div>' +
       '<h1>Permis de chasse</h1><p class="sous">' + esc(S.d.params.nom.toUpperCase()) + '</p><div class="orn">❦ ⁂ ❦</div><div class="no">N° ' + esc(c.permis) + '</div>' +
-      '<p style="margin-top:8mm">Par la présente, le garde forestier atteste que</p><span class="nom">' + esc(c.nom) + '</span>' + (c.race ? '<p>de race ' + esc(c.race.toLowerCase()) + ',</p>' : '') +
+      '<p style="margin-top:30px">Par la présente, le garde forestier atteste que</p><span class="nom">' + esc(c.nom) + '</span>' + (c.race ? '<p>de race ' + esc(c.race.toLowerCase()) + ',</p>' : '') +
       '<p>est autorisé à chasser le gibier des forêts, des plaines et des monts, dans le respect des lois de la chasse et des consignes des gardes.</p>' +
       '<p>Ce permis lui est délivré le ' + esc(date) + ', moyennant la somme de ' + esc(fmtS(c.prix)) + '. Il doit pouvoir être présenté à tout garde qui en fait la demande.</p>' +
-      '<div><span class="vie' + (c.statut === 'retire' ? ' retire' : '') + '">' + (c.statut === 'retire' ? 'Permis retiré — ' + esc(c.motif) : 'Valable à vie') + '</span></div>' +
-      '<div class="bas"><div class="sceau">Sceau de la<br>garde forestière<br><small>(à apposer)</small></div><div class="sig"><span class="main">Enorial</span><div class="trait"><b>Enorial</b>Garde forestier</div></div></div></div>' +
-      '<button class="imprimer" onclick="window.print()">Imprimer / enregistrer en PDF</button>' +
-      '<scr' + 'ipt>(document.fonts ? document.fonts.ready : Promise.resolve()).then(function(){ setTimeout(function(){ window.print(); }, 300); });</scr' + 'ipt></body></html>');
-    w.document.close();
+      '<div><span class="vie' + (retire ? ' retire' : '') + '">' + (retire ? 'Permis retiré — ' + esc(c.motif) : 'Valable à vie') + '</span></div>' +
+      '<div class="bas"><div class="sceau">Sceau de la<br>garde forestière<br><small>(à apposer)</small></div><div class="sig"><span class="main">Enorial</span><div class="trait"><b>Enorial</b>Garde forestier</div></div></div></div>';
+  }
+  async function telechargerPermis(id) {
+    const c = S.d.chasseurs.find(x => x.id === id); if (!c) return;
+    toast('Préparation du PDF…');
+    for (const src of PDF_LIBS) await chargerScript(src);
+    const el = document.createElement('div'); el.id = 'pdf-permis'; el.innerHTML = htmlPermis(c); document.body.appendChild(el);
+    try {
+      if (document.fonts) { await Promise.all(['700 26pt "Cinzel Decorative"', '500 11pt Cinzel', 'italic 500 15pt "Cormorant Garamond"', '38pt "Pinyon Script"'].map(f => document.fonts.load(f).catch(() => null))); await document.fonts.ready; }
+      const toile = await window.html2canvas(el, { scale: 2, backgroundColor: '#f1e2bb', useCORS: true, logging: false, width: 794, height: 1123, windowWidth: 1200 });
+      const pdf = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      pdf.addImage(toile.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, 210, 297);
+      pdf.setProperties({ title: 'Permis de chasse ' + c.permis + ' — ' + c.nom, author: 'Enorial, garde forestier' });
+      pdf.save('Permis ' + c.permis + ' - ' + c.nom.replace(/[\\/:*?"<>|]/g, '') + '.pdf');
+      toast('Permis ' + c.permis + ' téléchargé.');
+    } finally { el.remove(); }
   }
   function ouvrirChasseur(id) {
     const c = S.d.chasseurs.find(x => x.id === id); if (!c) return;
@@ -890,7 +881,6 @@
     else if (a === 'clore') ouvrirClore(id);
     else if (a === 'rouvrir') api('statutContrat', { id, statut: 'rouvrir' }).then(d => { maj(d); toast('Contrat rouvert.'); }, err => toast(err.message, true));
     else if (a === 'hm') { S.f.hm = decaleMois(S.f.hm || moisCourant(), Number(v)); dessiner(); }
-    else if (a === 'imprimer') imprimerPermis(id);
     else if (a === 'inventaire') ouvrirInventaire();
     else if (a === 'capture') ouvrirCapture();
     else if (a === 'compte') ouvrirCompte(id);
