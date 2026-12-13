@@ -35,7 +35,7 @@
     if (o.ouvert) o.ouvert();
     const champ = $('f-corps').querySelector('input:not([type=checkbox]):not([readonly]), select, textarea'); if (champ) setTimeout(() => champ.focus(), 30);
   }
-  function fermer() { $('voile').hidden = true; fen = null; }
+  function fermer() { if (typeof fermerCombo === 'function') fermerCombo(); $('voile').hidden = true; fen = null; }
   $('f-boutons').addEventListener('click', async e => {
     const b = e.target.closest('button'); if (!b || !fen) return;
     const def = fen.boutons ? fen.boutons[b.dataset.i] : null;
@@ -399,12 +399,68 @@
     return rs.find(r => normal(r.nom).replace(/\s+/g, ' ') === n) || rs.find(r => (r.alias || []).some(a => normal(a).replace(/\s+/g, ' ') === n)) || null;
   }
   const resLigne = tr => resParNom(tr.querySelector('.e-r').value);
+  /** Produits qui correspondent à ce qui est tapé : chaque mot doit apparaître (nom ou autre nom), le début du nom d'abord. */
+  function chercherProduits(txt) {
+    const q = normal(txt.trim()).replace(/\s+/g, ' '), mots = q.split(' ').filter(Boolean);
+    const rs = S.d.ressources.filter(r => r.actif === '1');
+    if (!mots.length) return rs.slice().sort((a, b) => b.stock - a.stock || a.nom.localeCompare(b.nom, 'fr')).slice(0, 8).map(r => ({ r, score: 0 }));
+    return rs.map(r => { const n = normal(r.nom), al = (r.alias || []).map(normal), tout = n + ' ' + al.join(' ');
+        if (!mots.every(m => tout.indexOf(m) >= 0)) return null;
+        const score = n.startsWith(q) ? 0 : (' ' + n).indexOf(' ' + mots[0]) >= 0 ? 1 : n.indexOf(q) >= 0 ? 2 : mots.every(m => n.indexOf(m) >= 0) ? 3 : 4;
+        return { r, score, par: score === 4 ? (r.alias || []).find(a => mots.every(m => normal(a).indexOf(m) >= 0)) : '' }; })
+      .filter(Boolean).sort((a, b) => a.score - b.score || a.r.nom.length - b.r.nom.length || a.r.nom.localeCompare(b.r.nom, 'fr')).slice(0, 8);
+  }
+  /** Met en gras les morceaux tapés (sans tenir compte des accents). */
+  function surligner(nom, txt) {
+    const n = normal(nom), mots = normal(txt.trim()).split(/\s+/).filter(Boolean), on = new Array(nom.length).fill(false);
+    if (n.length === nom.length) mots.forEach(m => { let k = n.indexOf(m); while (k >= 0) { for (let x = k; x < k + m.length; x++) on[x] = true; k = n.indexOf(m, k + m.length); } });
+    let h = '', ouvert = false;
+    for (let x = 0; x < nom.length; x++) { if (on[x] !== ouvert) { h += on[x] ? '<b>' : '</b>'; ouvert = on[x]; } h += esc(nom[x]); }
+    return h + (ouvert ? '</b>' : '');
+  }
+  let COMBO = null;
+  function comboProduit(inp, o) {
+    if (COMBO && COMBO.inp === inp) return;
+    fermerCombo();
+    const boite = document.createElement('div'); boite.className = 'combo-liste'; boite.setAttribute('role', 'listbox'); document.body.appendChild(boite);
+    COMBO = { inp, o, boite, items: [], actif: 0 };
+    const placer = () => { const r = inp.getBoundingClientRect(), bas = window.innerHeight - r.bottom;
+      boite.style.left = r.left + 'px'; boite.style.width = Math.max(r.width, 300) + 'px';
+      if (bas < 260 && r.top > bas) { boite.style.top = ''; boite.style.bottom = (window.innerHeight - r.top + 4) + 'px'; } else { boite.style.bottom = ''; boite.style.top = (r.bottom + 4) + 'px'; } };
+    const dessinerL = () => { const txt = inp.value, l = chercherProduits(txt), exact = resParNom(txt);
+      COMBO.items = l.map(x => ({ r: x.r, par: x.par }));
+      if (o.creer && txt.trim() && !exact) COMBO.items.push({ creer: txt.trim() });
+      COMBO.actif = Math.min(COMBO.actif, Math.max(0, COMBO.items.length - 1));
+      boite.innerHTML = COMBO.items.length ? COMBO.items.map((x, k) => '<div class="combo-it' + (k === COMBO.actif ? ' on' : '') + (x.creer ? ' creer' : '') + (x.r && o.vente && !x.r.stock ? ' vide' : '') + '" role="option" data-k="' + k + '">' +
+          (x.creer ? '<span>✨ Créer « <b>' + esc(x.creer) + '</b> »</span><small>nouveau produit</small>' : '<span>' + surligner(x.r.nom, txt) + (x.par ? ' <i>(' + esc(x.par) + ')</i>' : '') + '</span><small>' + esc(x.r.categorie || 'Divers') + ' · ' + fmtN(x.r.stock) + ' en stock</small>') + '</div>').join('')
+        : '<div class="combo-vide">' + (o.vente ? 'Aucun produit ne correspond.' : 'Tapez le nom du produit.') + '</div>';
+      inp.setAttribute('aria-expanded', 'true'); placer(); };
+    const choisir = k => { const x = COMBO.items[k]; if (!x) return; inp.value = x.creer ? x.creer : x.r.nom; const f = o.choisir; fermerCombo(); f(inp); };
+    COMBO.dessiner = dessinerL;
+    COMBO.surInput = () => { COMBO.actif = 0; dessinerL(); };
+    COMBO.surTouche = e => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = COMBO.items.length; if (!n) return; COMBO.actif = (COMBO.actif + (e.key === 'ArrowDown' ? 1 : n - 1)) % n; dessinerL(); const on = boite.querySelector('.on'); if (on) on.scrollIntoView({ block: 'nearest' }); }
+      else if (e.key === 'Enter' || (e.key === 'Tab' && inp.value.trim())) { if (COMBO.items.length && inp.value.trim()) { if (e.key === 'Enter') e.preventDefault(); choisir(COMBO.actif); } }
+      else if (e.key === 'Escape') { e.stopPropagation(); fermerCombo(); } };
+    COMBO.surSortie = () => setTimeout(() => { if (COMBO && COMBO.inp === inp && document.activeElement !== inp) fermerCombo(); }, 120);
+    boite.addEventListener('mousedown', e => { e.preventDefault(); const it = e.target.closest('.combo-it'); if (it) choisir(Number(it.dataset.k)); });
+    COMBO.placer = placer;
+    inp.addEventListener('input', COMBO.surInput); inp.addEventListener('keydown', COMBO.surTouche, true); inp.addEventListener('blur', COMBO.surSortie);
+    window.addEventListener('scroll', placer, true); window.addEventListener('resize', placer);
+    dessinerL();
+  }
+  function fermerCombo() {
+    if (!COMBO) return;
+    const c = COMBO; COMBO = null;
+    c.inp.removeEventListener('input', c.surInput); c.inp.removeEventListener('keydown', c.surTouche, true); c.inp.removeEventListener('blur', c.surSortie);
+    window.removeEventListener('scroll', c.placer, true); window.removeEventListener('resize', c.placer);
+    c.inp.setAttribute('aria-expanded', 'false'); c.boite.remove();
+  }
   function ouvrirEchange(sens, chasseur, client) {
     const rs = S.d.ressources.filter(r => r.actif === '1').sort((a, b) => (a.categorie || '').localeCompare(b.categorie || '', 'fr') || a.nom.localeCompare(b.nom, 'fr'));
     if (!rs.length) return toast('Ajoutez d\'abord des ressources.', true);
     const cats = [...new Set(['Peaux', 'Viandes', 'Trophées', 'Matériel'].concat(S.d.ressources.map(r => r.categorie).filter(Boolean)))].sort((a, b) => a.localeCompare(b, 'fr'));
-    const dl = '<datalist id="e-dl">' + rs.map(r => '<option value="' + esc(r.nom) + '" label="' + esc((r.categorie || 'Divers') + ' · ' + fmtN(r.stock) + ' en stock') + '">').join('') + '</datalist>';
-    const ligne = () => '<tr><td><input class="e-r" list="e-dl" autocomplete="off" maxlength="60" placeholder="Tapez un produit…">' +
+    const ligne = () => '<tr><td><input class="e-r" autocomplete="off" maxlength="60" placeholder="Tapez un produit…" role="combobox" aria-autocomplete="list" aria-expanded="false">' +
       '<div class="e-info" hidden></div></td><td style="width:110px"><input class="e-q" type="number" min="1" step="1" placeholder="Qté"></td><td style="width:130px"><input class="e-p" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Prix"></td><td class="num e-t" style="width:130px"></td><td style="width:44px"><button type="button" class="btn petit e-x" aria-label="Retirer la ligne">✕</button></td></tr>';
     let lieu = sens === 'vente' ? (lire('gc-lieu') || 'breche') : '';
     const prixDe = r => sens === 'achat' ? r.prix_achat : prixClient(clientDe($('e-cl') && $('e-cl').value), r, lieu);
@@ -412,7 +468,7 @@
       (sens === 'vente' ? '<div class="champ"><span class="lib">Où a lieu la vente ?</span><div class="lieux" role="radiogroup">' + [['breche', 'À la Brèche'], ['hors', 'Hors Brèche']].map(x => '<button type="button" role="radio" data-lieu="' + x[0] + '" aria-checked="' + (x[0] === lieu) + '" class="' + (x[0] === lieu ? 'on' : '') + '">' + x[1] + '</button>').join('') + '</div></div>' : '') +
       (sens === 'achat' ? '<div class="rang">' + liste('e-ch', 'Gibier rapporté par un chasseur ?', [['', '— Non, autre fournisseur —']].concat(S.d.chasseurs.filter(c => c.statut !== 'retire').sort((a, b) => a.nom.localeCompare(b.nom, 'fr')).map(c => [c.id, c.nom + ' (' + c.permis + ')'])), chasseur || '') + champ('e-tiers', 'Acheté à (facultatif)', '', 'maxlength="80"') + '</div>'
         : '<div class="rang">' + liste('e-cl', 'Client régulier ?', [['', '— Non, client de passage —']].concat(clientsActifs().map(c => [c.id, c.nom + (c.genre ? ' (' + c.genre + ')' : '')])), client || '') + champ('e-tiers', 'Vendu à (facultatif)', '', 'maxlength="80"') + '</div><p class="aide" id="e-cl-aide"></p>') +
-      dl + '<div class="defile" style="margin-top:12px"><table class="lignes-ech"><thead><tr><th>Ressource</th><th>Quantité</th><th>Prix l\'unité</th><th class="num">Total</th><th></th></tr></thead><tbody id="e-lignes">' + ligne() + '</tbody></table></div>' +
+      '<div class="defile" style="margin-top:12px"><table class="lignes-ech"><thead><tr><th>Ressource</th><th>Quantité</th><th>Prix l\'unité</th><th class="num">Total</th><th></th></tr></thead><tbody id="e-lignes">' + ligne() + '</tbody></table></div>' +
       '<button type="button" class="btn petit" id="e-plus" style="margin-top:8px">+ Une ligne</button>' +
       '<p class="total" id="e-total"></p>',
       ouvert: () => {
@@ -427,11 +483,15 @@
         // produit tapé : suggestion des produits existants, sinon nouveau produit (créé à l'achat)
         const majProduit = (tr, choisi) => { const txt = tr.querySelector('.e-r').value.trim(), r = resLigne(tr), info = tr.querySelector('.e-info'), p = tr.querySelector('.e-p');
           if (r) { info.hidden = false; info.className = 'e-info ok'; info.textContent = (r.categorie || 'Divers') + ' · ' + fmtN(r.stock) + ' en stock';
-            if (tr.dataset.id !== r.id) { tr.dataset.id = r.id; tr.querySelector('.e-r').value = r.nom; if (p.dataset.auto === '1' || !p.value) { p.value = prixDe(r); p.dataset.auto = '1'; } if (sens === 'vente') tr.querySelector('.e-q').max = r.stock; if (choisi) tr.querySelector('.e-q').focus(); } }
+            if (choisi) tr.querySelector('.e-r').value = r.nom;
+            if (tr.dataset.id !== r.id) { tr.dataset.id = r.id; if (p.dataset.auto === '1' || !p.value) { p.value = prixDe(r); p.dataset.auto = '1'; } if (sens === 'vente') tr.querySelector('.e-q').max = r.stock; if (choisi) tr.querySelector('.e-q').focus(); } }
           else { tr.dataset.id = ''; if (p.dataset.auto === '1') { p.value = ''; } info.hidden = !txt;
             if (sens === 'achat') { const cat = info.querySelector('.e-cat'), v = cat ? cat.value : (lire('gc-cat') || 'Divers'); info.className = 'e-info neuf'; info.innerHTML = '✨ Nouveau produit, créé dans <select class="e-cat">' + cats.concat(cats.indexOf('Divers') < 0 ? ['Divers'] : []).map(c => '<option' + (c === v ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select>'; }
             else { info.className = 'e-info ko'; info.textContent = 'Produit inconnu : choisissez un produit existant.'; } } };
         $('e-lignes').addEventListener('input', e => { if (e.target.classList.contains('e-r')) majProduit(e.target.closest('tr'), false); });
+        // liste de suggestions qui se trie à chaque caractère (comme la recherche des citoyens de la Châtellerie)
+        const ouvrirC = inp => comboProduit(inp, { creer: sens === 'achat', vente: sens === 'vente', choisir: i => { majProduit(i.closest('tr'), true); calc(); } });
+        ['focusin', 'click', 'input'].forEach(ev => $('e-lignes').addEventListener(ev, e => { if (e.target.classList.contains('e-r') && !(COMBO && COMBO.inp === e.target)) ouvrirC(e.target); }));
         $('e-lignes').addEventListener('change', e => { if (e.target.classList.contains('e-r')) majProduit(e.target.closest('tr'), true); if (e.target.classList.contains('e-cat')) ecrire('gc-cat', e.target.value); calc(); });
         $('e-lignes').addEventListener('input', calc);
         $('e-lignes').addEventListener('click', e => { if (e.target.closest('.e-x')) { const tb = $('e-lignes'); if (tb.rows.length > 1) e.target.closest('tr').remove(); else tb.querySelectorAll('input, select').forEach(x => { x.value = ''; }); tb.querySelectorAll('tr').forEach(tr => { tr.dataset.id = ''; tr.querySelector('.e-info').hidden = true; }); calc(); } });

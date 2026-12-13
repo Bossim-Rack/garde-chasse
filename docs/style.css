@@ -318,3 +318,17 @@ th small { font-family: 'Cormorant Garamond', serif; letter-spacing: 0; font-sty
 .e-info.ko { color: var(--rouge); }
 .e-info.neuf { color: var(--sylve); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .e-info .e-cat { width: auto; min-height: 30px; padding: 2px 28px 2px 8px; font-size: .85rem; }
+
+/* Liste de suggestions des produits (se trie à chaque caractère) */
+.combo-liste { position: fixed; z-index: 100; max-height: 300px; overflow-y: auto; background: #fffdf6; border: 1px solid var(--or); border-radius: 12px; box-shadow: 0 12px 32px rgba(10, 30, 22, .35); padding: 4px; }
+.combo-it { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 8px 12px; border-radius: 8px; cursor: pointer; color: var(--encre, #2a2418); }
+.combo-it b { color: var(--sylve); font-weight: 700; }
+.combo-it small { color: var(--gris); font-style: italic; white-space: nowrap; font-size: .8rem; }
+.combo-it i { color: var(--gris); font-size: .85em; }
+.combo-it.on { background: rgba(201, 162, 75, .22); }
+.combo-it.vide { opacity: .55; }
+.combo-it.creer { border-top: 1px dashed var(--trait); margin-top: 2px; color: var(--sylve); }
+.combo-vide { padding: 10px 12px; color: var(--gris); font-style: italic; }
+.combo-it > span { color: #75684f; }
+.combo-it > span b { color: var(--sylve); }
+.combo-it.creer > span { color: var(--sylve); }
