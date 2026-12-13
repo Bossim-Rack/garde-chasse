@@ -250,7 +250,7 @@
       pied = 'Valeurs : ' + esc(fmtS(vd)) + ' donnés / ' + esc(fmtS(vr)) + ' reçus' + (e ? ' <span class="' + (e > 0 ? 'plus' : 'moins') + '">(' + (e > 0 ? '+' : '−') + fmtN(Math.abs(e)) + ')</span>' : ' <span class="plus">(équilibré)</span>'); }
     const verbe = k.type === 'vente' ? 'Livrer' : k.type === 'achat' ? 'Réceptionner' : 'Échanger';
     return '<article class="contrat t-' + k.type + (k.statut !== 'en_cours' ? ' fini' : '') + (retard ? ' retard' : '') + '"><header><div><span class="type-ct">' + TYPES_CT[k.type][0] + '</span> <span class="num-permis">' + esc(k.numero) + '</span> <b>' + esc(c ? c.nom : 'Partenaire supprimé') + '</b>' +
-      '<div class="meta">Passé le ' + esc(fmtD(k.cree_le)) + (k.echeance ? ' · pour le <span class="' + (retard ? 'moins' : '') + '">' + esc(fmtD(k.echeance)) + (retard ? ' (en retard)' : '') + '</span>' : '') + (k.type === 'vente' ? ' · ' + (k.lieu === 'hors' ? 'hors Brèche' : 'à la Brèche') : '') + '</div></div>' +
+      '<div class="meta">' + (c && c.localite ? '📍 ' + esc(c.localite) + ' · ' : '') + 'Passé le ' + esc(fmtD(k.cree_le)) + (k.echeance ? ' · pour le <span class="' + (retard ? 'moins' : '') + '">' + esc(fmtD(k.echeance)) + (retard ? ' (en retard)' : '') + '</span>' : '') + (k.type === 'vente' ? ' · ' + (k.lieu === 'hors' ? 'hors Brèche' : 'à la Brèche') : '') + '</div></div>' +
       '<span class="pastille ' + STATUTS_CT[k.statut][1] + '">' + STATUTS_CT[k.statut][0] + '</span></header>' +
       '<div class="jauge" title="' + liv + ' / ' + tot + ' pièces"><i style="width:' + (tot ? Math.round(100 * liv / tot) : 0) + '%"></i></div>' + corps +
       (k.note ? '<p class="meta ct-note">' + esc(k.note) + '</p>' : '') +
@@ -283,7 +283,7 @@
       '<section class="bloc"><h2>Clients et partenaires <small>' + cl.filter(c => c.actif === '1').length + '</small></h2>' +
       (cl.length ? '<div class="defile"><table><thead><tr><th>Client</th><th>Prix</th><th class="num">Ce mois-ci</th><th class="num">Depuis le début</th><th>Dernier achat</th><th class="num">Contrats en cours</th><th></th></tr></thead><tbody>' +
         cl.map(c => { const a = achatsDe(c), m = a.filter(x => String(x.date).slice(0, 7) === mois), n = Object.keys(c.prix).length, kc = enCours.filter(k => k.client === c.id).length;
-          return '<tr' + (c.actif === '1' ? '' : ' class="eteint"') + '><td><b>' + esc(c.nom) + '</b>' + (c.genre ? ' <span class="meta">' + esc(c.genre) + '</span>' : '') + (c.actif === '1' ? '' : ' <span class="meta">(inactif)</span>') + (c.contact ? '<br><span class="meta">' + esc(c.contact) + '</span>' : '') + '</td>' +
+          return '<tr' + (c.actif === '1' ? '' : ' class="eteint"') + '><td><b>' + esc(c.nom) + '</b>' + (c.genre ? ' <span class="meta">' + esc(c.genre) + '</span>' : '') + (c.actif === '1' ? '' : ' <span class="meta">(inactif)</span>') + (c.localite || c.contact ? '<br><span class="meta">' + (c.localite ? '📍 ' + esc(c.localite) : '') + (c.localite && c.contact ? ' · ' : '') + esc(c.contact || '') + '</span>' : '') + '</td>' +
             '<td>' + (n ? n + ' prix spécia' + (n > 1 ? 'ux' : 'l') : '') + (n && c.remise ? '<br>' : '') + (c.remise ? '−' + c.remise + ' %' + (n ? ' sur le reste' : '') : '') + (!n && !c.remise ? '<span class="meta">prix normaux</span>' : '') + '</td>' +
             '<td class="num">' + esc(fmtS(m.reduce((t, x) => t + x.montant, 0))) + '</td><td class="num"><b>' + esc(fmtS(a.reduce((t, x) => t + x.montant, 0))) + '</b></td><td class="meta">' + (a[0] ? esc(fmtD(a[0].date.slice(0, 10))) : '—') + '</td><td class="num">' + (kc || '<span class="meta">—</span>') + '</td>' +
             '<td class="act">' + (c.actif === '1' ? '<button class="btn petit vert" data-act="vendreA" data-id="' + esc(c.id) + '">Vendre</button> ' : '') + '<button class="btn petit" data-act="ficheClient" data-id="' + esc(c.id) + '">Fiche</button> <button class="btn petit" data-act="client" data-id="' + esc(c.id) + '">Modifier</button></td></tr>'; }).join('') + '</tbody></table></div>'
@@ -392,18 +392,27 @@
         .concat([{ t: 'Annuler' }, { t: 'Enregistrer', cls: 'plein', f: async () => { maj(await api('enregistrerRessource', { id: r ? r.id : '', nom: val('re-n'), categorie: val('re-c'), prix_achat: val('re-pa'), prix_vente: val('re-pv'), prix_vente_hb: val('re-ph'), alias: val('re-al'), stock: val('re-s'), seuil: val('re-se'), note: val('re-no') })); toast(r ? 'Ressource mise à jour.' : 'Ressource ajoutée.'); } }]) });
   }
   /** Achat ou vente de plusieurs ressources : le prix de la fiche est proposé, on peut le négocier. */
+  /** Produit tapé dans une ligne : nom exact ou autre nom (alias), sans tenir compte des accents ni des majuscules. */
+  function resParNom(txt) {
+    const n = normal(String(txt || '').trim()).replace(/\s+/g, ' '); if (!n) return null;
+    const rs = S.d.ressources.filter(r => r.actif === '1');
+    return rs.find(r => normal(r.nom).replace(/\s+/g, ' ') === n) || rs.find(r => (r.alias || []).some(a => normal(a).replace(/\s+/g, ' ') === n)) || null;
+  }
+  const resLigne = tr => resParNom(tr.querySelector('.e-r').value);
   function ouvrirEchange(sens, chasseur, client) {
     const rs = S.d.ressources.filter(r => r.actif === '1').sort((a, b) => (a.categorie || '').localeCompare(b.categorie || '', 'fr') || a.nom.localeCompare(b.nom, 'fr'));
     if (!rs.length) return toast('Ajoutez d\'abord des ressources.', true);
-    const opts = '<option value="">— Ressource —</option>' + [...new Set(rs.map(r => r.categorie || 'Divers'))].map(c => '<optgroup label="' + esc(c) + '">' + rs.filter(r => (r.categorie || 'Divers') === c).map(r => '<option value="' + esc(r.id) + '">' + esc(r.nom) + ' (' + fmtN(r.stock) + ')</option>').join('') + '</optgroup>').join('');
-    const ligne = () => '<tr><td><select class="e-r">' + opts + '</select></td><td style="width:110px"><input class="e-q" type="number" min="1" step="1" placeholder="Qté"></td><td style="width:130px"><input class="e-p" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Prix"></td><td class="num e-t" style="width:130px"></td><td style="width:44px"><button type="button" class="btn petit e-x" aria-label="Retirer la ligne">✕</button></td></tr>';
+    const cats = [...new Set(['Peaux', 'Viandes', 'Trophées', 'Matériel'].concat(S.d.ressources.map(r => r.categorie).filter(Boolean)))].sort((a, b) => a.localeCompare(b, 'fr'));
+    const dl = '<datalist id="e-dl">' + rs.map(r => '<option value="' + esc(r.nom) + '" label="' + esc((r.categorie || 'Divers') + ' · ' + fmtN(r.stock) + ' en stock') + '">').join('') + '</datalist>';
+    const ligne = () => '<tr><td><input class="e-r" list="e-dl" autocomplete="off" maxlength="60" placeholder="Tapez un produit…">' +
+      '<div class="e-info" hidden></div></td><td style="width:110px"><input class="e-q" type="number" min="1" step="1" placeholder="Qté"></td><td style="width:130px"><input class="e-p" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Prix"></td><td class="num e-t" style="width:130px"></td><td style="width:44px"><button type="button" class="btn petit e-x" aria-label="Retirer la ligne">✕</button></td></tr>';
     let lieu = sens === 'vente' ? (lire('gc-lieu') || 'breche') : '';
     const prixDe = r => sens === 'achat' ? r.prix_achat : prixClient(clientDe($('e-cl') && $('e-cl').value), r, lieu);
     fenetre({ titre: sens === 'achat' ? 'Acheter des ressources' : 'Vendre des ressources', large: true, html:
       (sens === 'vente' ? '<div class="champ"><span class="lib">Où a lieu la vente ?</span><div class="lieux" role="radiogroup">' + [['breche', 'À la Brèche'], ['hors', 'Hors Brèche']].map(x => '<button type="button" role="radio" data-lieu="' + x[0] + '" aria-checked="' + (x[0] === lieu) + '" class="' + (x[0] === lieu ? 'on' : '') + '">' + x[1] + '</button>').join('') + '</div></div>' : '') +
       (sens === 'achat' ? '<div class="rang">' + liste('e-ch', 'Gibier rapporté par un chasseur ?', [['', '— Non, autre fournisseur —']].concat(S.d.chasseurs.filter(c => c.statut !== 'retire').sort((a, b) => a.nom.localeCompare(b.nom, 'fr')).map(c => [c.id, c.nom + ' (' + c.permis + ')'])), chasseur || '') + champ('e-tiers', 'Acheté à (facultatif)', '', 'maxlength="80"') + '</div>'
         : '<div class="rang">' + liste('e-cl', 'Client régulier ?', [['', '— Non, client de passage —']].concat(clientsActifs().map(c => [c.id, c.nom + (c.genre ? ' (' + c.genre + ')' : '')])), client || '') + champ('e-tiers', 'Vendu à (facultatif)', '', 'maxlength="80"') + '</div><p class="aide" id="e-cl-aide"></p>') +
-      '<div class="defile" style="margin-top:12px"><table class="lignes-ech"><thead><tr><th>Ressource</th><th>Quantité</th><th>Prix l\'unité</th><th class="num">Total</th><th></th></tr></thead><tbody id="e-lignes">' + ligne() + '</tbody></table></div>' +
+      dl + '<div class="defile" style="margin-top:12px"><table class="lignes-ech"><thead><tr><th>Ressource</th><th>Quantité</th><th>Prix l\'unité</th><th class="num">Total</th><th></th></tr></thead><tbody id="e-lignes">' + ligne() + '</tbody></table></div>' +
       '<button type="button" class="btn petit" id="e-plus" style="margin-top:8px">+ Une ligne</button>' +
       '<p class="total" id="e-total"></p>',
       ouvert: () => {
@@ -413,21 +422,34 @@
         // le prix proposé suit le lieu de vente, tant qu'on ne l'a pas changé à la main
         document.querySelectorAll('.lieux button').forEach(b => b.onclick = () => { lieu = b.dataset.lieu; ecrire('gc-lieu', lieu);
           document.querySelectorAll('.lieux button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
-          $('e-lignes').querySelectorAll('tr').forEach(tr => { const r = res(tr.querySelector('.e-r').value), p = tr.querySelector('.e-p'); if (r && p.dataset.auto === '1') p.value = prixDe(r); }); calc(); });
+          $('e-lignes').querySelectorAll('tr').forEach(tr => { const r = resLigne(tr), p = tr.querySelector('.e-p'); if (r && p.dataset.auto === '1') p.value = prixDe(r); }); calc(); });
         $('e-lignes').addEventListener('input', e => { if (e.target.classList.contains('e-p')) e.target.dataset.auto = ''; });
-        $('e-lignes').addEventListener('change', e => { if (e.target.classList.contains('e-r')) { const r = res(e.target.value), tr = e.target.closest('tr'); if (r) { const p = tr.querySelector('.e-p'); p.value = prixDe(r); p.dataset.auto = '1'; if (sens === 'vente') tr.querySelector('.e-q').max = r.stock; tr.querySelector('.e-q').focus(); } } calc(); });
+        // produit tapé : suggestion des produits existants, sinon nouveau produit (créé à l'achat)
+        const majProduit = (tr, choisi) => { const txt = tr.querySelector('.e-r').value.trim(), r = resLigne(tr), info = tr.querySelector('.e-info'), p = tr.querySelector('.e-p');
+          if (r) { info.hidden = false; info.className = 'e-info ok'; info.textContent = (r.categorie || 'Divers') + ' · ' + fmtN(r.stock) + ' en stock';
+            if (tr.dataset.id !== r.id) { tr.dataset.id = r.id; tr.querySelector('.e-r').value = r.nom; if (p.dataset.auto === '1' || !p.value) { p.value = prixDe(r); p.dataset.auto = '1'; } if (sens === 'vente') tr.querySelector('.e-q').max = r.stock; if (choisi) tr.querySelector('.e-q').focus(); } }
+          else { tr.dataset.id = ''; if (p.dataset.auto === '1') { p.value = ''; } info.hidden = !txt;
+            if (sens === 'achat') { const cat = info.querySelector('.e-cat'), v = cat ? cat.value : (lire('gc-cat') || 'Divers'); info.className = 'e-info neuf'; info.innerHTML = '✨ Nouveau produit, créé dans <select class="e-cat">' + cats.concat(cats.indexOf('Divers') < 0 ? ['Divers'] : []).map(c => '<option' + (c === v ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select>'; }
+            else { info.className = 'e-info ko'; info.textContent = 'Produit inconnu : choisissez un produit existant.'; } } };
+        $('e-lignes').addEventListener('input', e => { if (e.target.classList.contains('e-r')) majProduit(e.target.closest('tr'), false); });
+        $('e-lignes').addEventListener('change', e => { if (e.target.classList.contains('e-r')) majProduit(e.target.closest('tr'), true); if (e.target.classList.contains('e-cat')) ecrire('gc-cat', e.target.value); calc(); });
         $('e-lignes').addEventListener('input', calc);
-        $('e-lignes').addEventListener('click', e => { if (e.target.closest('.e-x')) { const tb = $('e-lignes'); if (tb.rows.length > 1) e.target.closest('tr').remove(); else tb.querySelectorAll('input, select').forEach(x => { x.value = ''; }); calc(); } });
+        $('e-lignes').addEventListener('click', e => { if (e.target.closest('.e-x')) { const tb = $('e-lignes'); if (tb.rows.length > 1) e.target.closest('tr').remove(); else tb.querySelectorAll('input, select').forEach(x => { x.value = ''; }); tb.querySelectorAll('tr').forEach(tr => { tr.dataset.id = ''; tr.querySelector('.e-info').hidden = true; }); calc(); } });
         if ($('e-cl')) { const majC = () => { const c = clientDe($('e-cl').value); $('e-tiers').closest('.champ').hidden = !!c;
             $('e-cl-aide').textContent = c ? (Object.keys(c.prix).length ? Object.keys(c.prix).length + ' prix spécia' + (Object.keys(c.prix).length > 1 ? 'ux' : 'l') : 'Pas de prix spécial') + (c.remise ? ' · remise de ' + c.remise + ' % sur le reste' : '') + '. Les prix proposés en tiennent compte.' : '';
-            $('e-lignes').querySelectorAll('tr').forEach(tr => { const r = res(tr.querySelector('.e-r').value), p = tr.querySelector('.e-p'); if (r && p.dataset.auto === '1') p.value = prixDe(r); }); calc(); };
+            $('e-lignes').querySelectorAll('tr').forEach(tr => { const r = resLigne(tr), p = tr.querySelector('.e-p'); if (r && p.dataset.auto === '1') p.value = prixDe(r); }); calc(); };
           $('e-cl').addEventListener('change', majC); majC(); }
         if ($('e-ch')) { const majT = () => { $('e-tiers').closest('.champ').hidden = !!$('e-ch').value; }; $('e-ch').addEventListener('change', majT); majT(); }
-        $('e-plus').onclick = () => { $('e-lignes').insertAdjacentHTML('beforeend', ligne()); $('e-lignes').lastElementChild.querySelector('select').focus(); };
+        $('e-plus').onclick = () => { $('e-lignes').insertAdjacentHTML('beforeend', ligne()); $('e-lignes').lastElementChild.querySelector('.e-r').focus(); };
         calc();
       },
       boutons: [{ t: 'Annuler' }, { t: sens === 'achat' ? 'Acheter' : 'Vendre', cls: sens === 'achat' ? 'cuir' : 'vert', f: async () => {
-        const lignes = [...$('e-lignes').querySelectorAll('tr')].map(tr => ({ id: tr.querySelector('.e-r').value, quantite: tr.querySelector('.e-q').value, prix: tr.querySelector('.e-p').value })).filter(l => l.id && num(l.quantite) > 0);
+        const lignes = [...$('e-lignes').querySelectorAll('tr')].map(tr => { const r = resLigne(tr), txt = tr.querySelector('.e-r').value.trim(), q = tr.querySelector('.e-q').value, p = tr.querySelector('.e-p').value;
+          if (!txt || !(num(q) > 0)) return null;
+          if (r) return { id: r.id, quantite: q, prix: p };
+          if (sens !== 'achat') throw new Error('« ' + txt + ' » n\'existe pas dans les ressources.');
+          return { nom: txt, categorie: (tr.querySelector('.e-cat') || {}).value || 'Divers', quantite: q, prix: p }; }).filter(Boolean);
+        if (!lignes.length) throw new Error('Ajoutez au moins un produit avec une quantité.');
         maj(await api('echange', { sens, lieu, chasseur: sens === 'achat' ? val('e-ch') : '', client: sens === 'vente' ? val('e-cl') : '', tiers: val('e-tiers'), lignes }));
         toast(sens === 'achat' ? 'Achat enregistré : stock et coffre à jour.' : 'Vente ' + (lieu === 'hors' ? 'hors Brèche' : 'à la Brèche') + ' enregistrée : stock et coffre à jour.'); } }] });
   }
@@ -471,7 +493,8 @@
     const prix = c ? Object.keys(c.prix) : [];
     fenetre({ titre: c ? c.nom : 'Nouveau client', large: true, html:
       '<div class="rang">' + champ('cl-n', 'Nom', c && c.nom, 'maxlength="60" placeholder="Ex. : Taverne du Pendu"') + champ('cl-g', 'Type', c && c.genre, 'maxlength="40" list="cl-gl" placeholder="Taverne, boucherie…"') + '</div><datalist id="cl-gl">' + genres.map(g => '<option value="' + esc(g) + '">').join('') + '</datalist>' +
-      '<div class="rang">' + champ('cl-c', 'Contact (facultatif)', c && c.contact, 'maxlength="80" placeholder="Ex. : Hulda, la tenancière"') + champ('cl-r', 'Remise sur les autres ressources', c ? c.remise || '' : '', 'type="number" min="0" max="100" step="1" placeholder="0"', '%') + '</div>' +
+      '<div class="rang">' + champ('cl-l', 'Localité', c && c.localite, 'maxlength="60" list="cl-ll" placeholder="Ex. : Blancherive"') + champ('cl-c', 'Contact (facultatif)', c && c.contact, 'maxlength="80" placeholder="Ex. : Hulda, la tenancière"') + '</div><datalist id="cl-ll">' + [...new Set(['Blancherive', 'Solitude', 'Vendeaume', 'Faillaise', 'Markarth', 'Aubétoile', 'Fortdhiver', 'Épervine', 'Morthal', 'Rorikbourg', 'Ivarstead', 'Rivebois'].concat((S.d.clients || []).map(x => x.localite).filter(Boolean)))].sort((a, b) => a.localeCompare(b, 'fr')).map(g => '<option value="' + esc(g) + '">').join('') + '</datalist>' +
+      '<div class="rang">' + champ('cl-r', 'Remise sur les autres ressources', c ? c.remise || '' : '', 'type="number" min="0" max="100" step="1" placeholder="0"', '%') + '<div class="champ"></div></div>' +
       '<div class="champ"><span class="lib">Prix spéciaux</span><p class="aide">Un prix fixe par ressource pour ce client, à la Brèche comme ailleurs. Les autres ressources suivent le prix normal (moins la remise).</p>' +
       '<div class="defile"><table class="lignes-ech"><tbody id="cl-prix">' + (prix.length ? prix.map(r => lp(r, c.prix[r])).join('') : lp('', '')) + '</tbody></table></div><button type="button" class="btn petit" id="cl-plus" style="margin-top:8px">+ Un prix spécial</button></div>' +
       zone('cl-no', 'Note (facultatif)', c && c.note) + (c ? caseC('cl-a', 'Client actif', c.actif === '1') : ''),
@@ -484,7 +507,7 @@
       },
       boutons: [{ t: 'Annuler' }, { t: 'Enregistrer', cls: 'plein', f: async () => {
         const prix = [...$('cl-prix').querySelectorAll('tr')].map(tr => ({ id: tr.querySelector('.cp-r').value, prix: tr.querySelector('.cp-p').value.trim() })).filter(p => p.id && p.prix !== '');
-        maj(await api('enregistrerClient', { id: c ? c.id : '', nom: val('cl-n'), genre: val('cl-g'), contact: val('cl-c'), remise: val('cl-r') || 0, prix, note: val('cl-no'), actif: c ? val('cl-a') : true }));
+        maj(await api('enregistrerClient', { id: c ? c.id : '', nom: val('cl-n'), genre: val('cl-g'), localite: val('cl-l'), contact: val('cl-c'), remise: val('cl-r') || 0, prix, note: val('cl-no'), actif: c ? val('cl-a') : true }));
         toast(c ? 'Client enregistré.' : 'Client ajouté.'); } }] });
   }
   function ficheClient(id) {
@@ -493,7 +516,7 @@
     const parRes = {}; a.forEach(m => { if (m.ressource) { const x = parRes[m.ressource] || (parRes[m.ressource] = { q: 0, v: 0 }); x.q += num(m.quantite); x.v += m.montant; } });
     const top = Object.keys(parRes).map(id => [res(id), parRes[id]]).filter(x => x[0]).sort((p, q) => q[1].v - p[1].v).slice(0, 6);
     fenetre({ titre: c.nom, large: true, html:
-      '<p class="meta">' + esc([c.genre, c.contact].filter(Boolean).join(' — ')) + '</p>' + (c.note ? '<p>' + esc(c.note) + '</p>' : '') +
+      '<p class="meta">' + esc([c.genre, c.localite ? '📍 ' + c.localite : '', c.contact].filter(Boolean).join(' — ')) + '</p>' + (c.note ? '<p>' + esc(c.note) + '</p>' : '') +
       '<div class="chiffres petits"><div class="chiffre"><b>' + esc(fmtS(a.reduce((t, m) => t + m.montant, 0))) + '</b><small>achetés en tout</small></div><div class="chiffre"><b>' + ks.filter(k => k.statut === 'en_cours').length + '</b><small>contrat(s) en cours</small></div><div class="chiffre"><b>' + ks.length + '</b><small>contrat(s) en tout</small></div></div>' +
       '<div class="deux"><div><h3>Ses prix</h3>' + (prix.length ? '<table><tbody>' + prix.map(x => '<tr><td>' + esc(x[0].nom) + '</td><td class="num"><b>' + esc(fmtS(x[1])) + '</b></td><td class="num meta">' + (x[0].prix_vente ? 'au lieu de ' + fmtN(x[0].prix_vente) : '') + '</td></tr>').join('') + '</tbody></table>' : '<p class="meta">Aucun prix spécial.</p>') + (c.remise ? '<p class="meta">Remise de ' + c.remise + ' % sur le reste.</p>' : '') + '</div>' +
       '<div><h3>Ce qu\'il achète le plus</h3>' + (top.length ? '<table><tbody>' + top.map(x => '<tr><td>' + esc(x[0].nom) + '</td><td class="num">' + fmtN(x[1].q) + ' pièces</td><td class="num"><b>' + esc(fmtS(x[1].v)) + '</b></td></tr>').join('') + '</tbody></table>' : '<p class="meta">Rien pour l\'instant.</p>') + '</div></div>' +

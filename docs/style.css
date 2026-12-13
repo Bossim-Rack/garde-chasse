@@ -311,3 +311,10 @@ th small { font-family: 'Cormorant Garamond', serif; letter-spacing: 0; font-sty
 .k-cote h3 { margin: 6px 0 4px !important; }
 .lieux.k-types { grid-template-columns: repeat(3, 1fr); }
 @media (max-width: 560px) { .lieux.k-types { grid-template-columns: 1fr; } }
+
+/* Produit tapé dans un achat / une vente */
+.e-info { font-size: .82rem; font-style: italic; margin-top: 4px; padding-left: 4px; }
+.e-info.ok { color: var(--gris); }
+.e-info.ko { color: var(--rouge); }
+.e-info.neuf { color: var(--sylve); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.e-info .e-cat { width: auto; min-height: 30px; padding: 2px 28px 2px 8px; font-size: .85rem; }

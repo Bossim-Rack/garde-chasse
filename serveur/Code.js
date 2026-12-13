@@ -14,7 +14,7 @@ const TABLES = {
   Chasseurs:  ['id', 'nom', 'race', 'permis', 'delivre_le', 'prix', 'delivre_par', 'statut', 'motif', 'note', 'mouvement'],
   Ressources: ['id', 'nom', 'categorie', 'prix_achat', 'prix_vente', 'stock', 'seuil', 'actif', 'note', 'prix_vente_hb', 'alias'],   // prix_vente : vente à la Brèche ; prix_vente_hb : vente hors Brèche ; alias : autres noms (JSON) pour les captures
   Mouvements: ['id', 'date', 'type', 'sens', 'montant', 'ressource', 'quantite', 'prix_unitaire', 'tiers', 'libelle', 'par', 'groupe', 'lieu', 'chasseur', 'client', 'contrat'],   // lieu d'une vente : breche / hors ; chasseur : id du chasseur à qui l'on rachète son gibier ; client / contrat : vente à un client régulier, livraison d'un contrat
-  Clients:    ['id', 'nom', 'genre', 'contact', 'remise', 'prix', 'note', 'actif'],   // prix : prix spéciaux { id ressource : prix } (JSON) ; remise : % sur les autres ressources
+  Clients:    ['id', 'nom', 'genre', 'contact', 'remise', 'prix', 'note', 'actif', 'localite'],   // prix : prix spéciaux { id ressource : prix } (JSON) ; remise : % sur les autres ressources
   Contrats:   ['id', 'numero', 'client', 'cree_le', 'echeance', 'lieu', 'statut', 'lignes', 'note', 'par', 'type'],   // type : vente / achat / echange ; statut : en_cours / livre / clos / annule ; lignes : [{ ressource, sens (donne / recoit), quantite, prix, livre }] (JSON)
   Parametres: ['cle', 'valeur']
 };
@@ -49,7 +49,7 @@ function classeur_() { return SpreadsheetApp.getActiveSpreadsheet(); }
 /** Crée les onglets manquants (et les colonnes ajoutées depuis), puis les données de départ la première fois. */
 function preparer_() {
   const props = PropertiesService.getScriptProperties();
-  if (props.getProperty('PRET') === '7') return;
+  if (props.getProperty('PRET') === '8') return;
   const ss = classeur_();
   Object.keys(TABLES).forEach(n => {
     const f = ss.getSheetByName(n) || ss.insertSheet(n), cols = TABLES[n];
@@ -62,7 +62,7 @@ function preparer_() {
     if (!lire_('Comptes').length) ecrire_('Comptes', { nom: 'Enorial', role: 'Garde forestier', admin: '1', actif: '1', mdp_hash: '', mdp_sel: '' }, 'nom');
     if (!lire_('Ressources').length) RESSOURCES_DEPART_.forEach(r => ecrire_('Ressources', { id: uid_('r'), nom: r[0], categorie: r[1], prix_achat: '0', prix_vente: '0', stock: '0', seuil: '0', actif: '1', note: '' }));
   }
-  props.setProperty('PRET', '7');
+  props.setProperty('PRET', '8');
 }
 /** Lignes d'un onglet en objets ({ colonne: valeur }, _ligne = numéro de ligne). */
 function lire_(table) {
@@ -331,7 +331,17 @@ function echange_(c, a) {
   const lgC = ct ? json_(ct.lignes, []) : null;
   const vus = {}, faits = [];
   lignes.forEach(l => {
-    const r = res.find(x => x.id === String(l.id) && x.actif === '1');
+    let r = l.id ? res.find(x => x.id === String(l.id) && x.actif === '1') : null;
+    if (!r && !l.id && l.nom) {
+      // produit tapé à la main : on retrouve un produit existant (nom ou autre nom), sinon on le crée à l'achat
+      const nom = texte_(l.nom, 60), n = normal_(nom);
+      r = res.find(x => normal_(x.nom) === n) || res.find(x => json_(x.alias, []).some(a => normal_(a) === n));
+      if (!r) {
+        if (sens !== 'achat') throw new Error('« ' + nom + ' » n\'existe pas dans les ressources.');
+        r = { id: uid_('r'), nom, categorie: texte_(l.categorie, 40) || 'Divers', prix_achat: '0', prix_vente: '0', prix_vente_hb: '0', stock: '0', seuil: '0', actif: '1', note: '', alias: '', _nouveau: 1 };
+        res.push(r);
+      } else if (r.actif !== '1') { if (sens !== 'achat') throw new Error('« ' + r.nom + ' » n\'est plus en stock.'); r.actif = '1'; }
+    }
     if (!r) throw new Error('Ressource introuvable.');
     if (vus[r.id]) throw new Error('« ' + r.nom + ' » apparaît deux fois.');
     vus[r.id] = 1;
@@ -342,6 +352,7 @@ function echange_(c, a) {
     const pu = lc ? Number(lc.prix) || 0 : l.prix === '' || l.prix == null ? (sens === 'achat' ? Number(r.prix_achat) || 0 : prixClient_(cl, r, lieu)) : montant_(l.prix, 'Prix');
     if (lc) lc.livre = (Number(lc.livre) || 0) + q;
     if (sens === 'vente' && q > (Number(r.stock) || 0)) throw new Error('Stock insuffisant pour « ' + r.nom + ' » : ' + r.stock + ' en stock.');
+    if (r._nouveau) { r.prix_achat = String(pu); delete r._nouveau; }
     faits.push({ r, q, pu });
   });
   const total = arr2_(faits.reduce((t, f) => t + f.q * f.pu, 0));
@@ -376,7 +387,7 @@ function enregistrerClient_(c, a) {
   (Array.isArray(a.prix) ? a.prix : []).forEach(p => { if (p && p.id && p.prix !== '' && p.prix != null && res.some(r => r.id === String(p.id))) prix[String(p.id)] = montant_(p.prix, 'Prix spécial'); });
   const rem = Number(String(a.remise || 0).replace(',', '.'));
   if (!isFinite(rem) || rem < 0 || rem > 100) throw new Error('La remise doit être entre 0 et 100 %.');
-  Object.assign(cl, { nom, genre: texte_(a.genre, 40), contact: texte_(a.contact, 80), remise: String(rem), prix: JSON.stringify(prix), note: texte_(a.note, 300), actif: a.actif === false ? '' : '1' });
+  Object.assign(cl, { nom, genre: texte_(a.genre, 40), localite: texte_(a.localite, 60), contact: texte_(a.contact, 80), remise: String(rem), prix: JSON.stringify(prix), note: texte_(a.note, 300), actif: a.actif === false ? '' : '1' });
   ecrire_('Clients', cl);
   return donnees_(c);
 }
