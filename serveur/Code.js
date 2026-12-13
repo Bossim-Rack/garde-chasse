@@ -12,8 +12,10 @@
 const TABLES = {
   Comptes:    ['nom', 'role', 'admin', 'actif', 'mdp_hash', 'mdp_sel'],
   Chasseurs:  ['id', 'nom', 'race', 'permis', 'delivre_le', 'prix', 'delivre_par', 'statut', 'motif', 'note', 'mouvement'],
-  Ressources: ['id', 'nom', 'categorie', 'prix_achat', 'prix_vente', 'stock', 'seuil', 'actif', 'note'],
-  Mouvements: ['id', 'date', 'type', 'sens', 'montant', 'ressource', 'quantite', 'prix_unitaire', 'tiers', 'libelle', 'par', 'groupe'],
+  Ressources: ['id', 'nom', 'categorie', 'prix_achat', 'prix_vente', 'stock', 'seuil', 'actif', 'note', 'prix_vente_hb', 'alias'],   // prix_vente : vente à la Brèche ; prix_vente_hb : vente hors Brèche ; alias : autres noms (JSON) pour les captures
+  Mouvements: ['id', 'date', 'type', 'sens', 'montant', 'ressource', 'quantite', 'prix_unitaire', 'tiers', 'libelle', 'par', 'groupe', 'lieu', 'chasseur', 'client', 'contrat'],   // lieu d'une vente : breche / hors ; chasseur : id du chasseur à qui l'on rachète son gibier ; client / contrat : vente à un client régulier, livraison d'un contrat
+  Clients:    ['id', 'nom', 'genre', 'contact', 'remise', 'prix', 'note', 'actif'],   // prix : prix spéciaux { id ressource : prix } (JSON) ; remise : % sur les autres ressources
+  Contrats:   ['id', 'numero', 'client', 'cree_le', 'echeance', 'lieu', 'statut', 'lignes', 'note', 'par'],   // statut : en_cours / livre / clos / annule ; lignes : [{ ressource, quantite, prix, livre }] (JSON)
   Parametres: ['cle', 'valeur']
 };
 const PARAMETRES_DEFAUT_ = { nom: 'Garde chasse', sous_titre: 'Registre du garde forestier', prix_permis: '500', coffre_depart: '0' };
@@ -47,7 +49,7 @@ function classeur_() { return SpreadsheetApp.getActiveSpreadsheet(); }
 /** Crée les onglets manquants (et les colonnes ajoutées depuis), puis les données de départ la première fois. */
 function preparer_() {
   const props = PropertiesService.getScriptProperties();
-  if (props.getProperty('PRET') === '2') return;
+  if (props.getProperty('PRET') === '6') return;
   const ss = classeur_();
   Object.keys(TABLES).forEach(n => {
     const f = ss.getSheetByName(n) || ss.insertSheet(n), cols = TABLES[n];
@@ -60,7 +62,7 @@ function preparer_() {
     if (!lire_('Comptes').length) ecrire_('Comptes', { nom: 'Enorial', role: 'Garde forestier', admin: '1', actif: '1', mdp_hash: '', mdp_sel: '' }, 'nom');
     if (!lire_('Ressources').length) RESSOURCES_DEPART_.forEach(r => ecrire_('Ressources', { id: uid_('r'), nom: r[0], categorie: r[1], prix_achat: '0', prix_vente: '0', stock: '0', seuil: '0', actif: '1', note: '' }));
   }
-  props.setProperty('PRET', '2');
+  props.setProperty('PRET', '6');
 }
 /** Lignes d'un onglet en objets ({ colonne: valeur }, _ligne = numéro de ligne). */
 function lire_(table) {
@@ -175,6 +177,11 @@ const ACTIONS_ = {
   supprimerRessource: [1, (c, a) => supprimerRessource_(c, a)],
   echange: [0, (c, a) => echange_(c, a)],
   inventaire: [0, (c, a) => inventaire_(c, a)],
+  inventaireCapture: [0, (c, a) => inventaireCapture_(c, a)],
+  // commerce
+  enregistrerClient: [0, (c, a) => enregistrerClient_(c, a)],
+  enregistrerContrat: [0, (c, a) => enregistrerContrat_(c, a)],
+  statutContrat: [0, (c, a) => statutContrat_(c, a)],
   // administration
   enregistrerCompte: [1, (c, a) => enregistrerCompte_(c, a)],
   parametres: [1, (c, a) => parametres_(c, a)]
@@ -194,8 +201,10 @@ function donnees_(c) {
     params: { nom: p.nom, sous_titre: p.sous_titre, prix_permis: Number(p.prix_permis) || 0, coffre_depart: Number(p.coffre_depart) || 0 },
     solde: solde_(),
     chasseurs: lire_('Chasseurs').map(sans_),
-    ressources: lire_('Ressources').map(r => Object.assign(sans_(r), { prix_achat: Number(r.prix_achat) || 0, prix_vente: Number(r.prix_vente) || 0, stock: Number(r.stock) || 0, seuil: Number(r.seuil) || 0 })),
+    ressources: lire_('Ressources').map(r => Object.assign(sans_(r), { prix_achat: Number(r.prix_achat) || 0, prix_vente: Number(r.prix_vente) || 0, prix_vente_hb: Number(r.prix_vente_hb) || 0, stock: Number(r.stock) || 0, seuil: Number(r.seuil) || 0, alias: json_(r.alias, []) })),
     mouvements: lire_('Mouvements').map(m => Object.assign(sans_(m), { montant: Number(m.montant) || 0, quantite: m.quantite === '' ? '' : Number(m.quantite), prix_unitaire: m.prix_unitaire === '' ? '' : Number(m.prix_unitaire) })).reverse(),
+    clients: lire_('Clients').map(x => Object.assign(sans_(x), { remise: Number(x.remise) || 0, prix: json_(x.prix, {}) })),
+    contrats: lire_('Contrats').map(x => Object.assign(sans_(x), { lignes: json_(x.lignes, []) })),
     comptes: c.admin === '1' ? lire_('Comptes').map(x => Object.assign(sans_(x), { aMdp: !!x.mdp_hash })) : []
   };
 }
@@ -236,6 +245,12 @@ function annulerMouvement_(c, a) {
       r.stock = String(Math.max(0, (Number(r.stock) || 0) + d)); ecrire_('Ressources', r);
     }
   });
+  const ct = groupe[0].contrat && lire_('Contrats').find(x => x.id === groupe[0].contrat);
+  if (ct) {
+    const lg = json_(ct.lignes, []);
+    groupe.forEach(x => { const l = lg.find(y => y.ressource === x.ressource); if (l) l.livre = Math.max(0, (Number(l.livre) || 0) - (Number(x.quantite) || 0)); });
+    ct.lignes = JSON.stringify(lg); if (ct.statut === 'livre') ct.statut = 'en_cours'; ecrire_('Contrats', ct);
+  }
   groupe.sort((p, q) => q._ligne - p._ligne).forEach(x => supprimer_('Mouvements', x._ligne));
   return donnees_(c);
 }
@@ -285,8 +300,9 @@ function enregistrerRessource_(c, a) {
   if (!nom) throw new Error('Donnez un nom à la ressource.');
   if (tous.some(x => x !== ex && normal_(x.nom) === normal_(nom))) throw new Error('« ' + nom + ' » existe déjà.');
   const r = ex || { id: uid_('r'), stock: '0', actif: '1' };
-  Object.assign(r, { nom, categorie: texte_(a.categorie, 40) || 'Divers', prix_achat: String(montant_(a.prix_achat || 0, 'Prix d\'achat')), prix_vente: String(montant_(a.prix_vente || 0, 'Prix de vente')), seuil: String(entier_(a.seuil || 0, 0, 1000000, 'Seuil')), note: texte_(a.note, 300) });
+  Object.assign(r, { nom, categorie: texte_(a.categorie, 40) || 'Divers', prix_achat: String(montant_(a.prix_achat || 0, 'Prix d\'achat')), prix_vente: String(montant_(a.prix_vente || 0, 'Prix de vente à la Brèche')), prix_vente_hb: String(montant_(a.prix_vente_hb || 0, 'Prix de vente hors Brèche')), seuil: String(entier_(a.seuil || 0, 0, 1000000, 'Seuil')), note: texte_(a.note, 300) });
   if (!ex && a.stock) r.stock = String(entier_(a.stock, 0, 10000000, 'Stock'));
+  if (a.alias !== undefined) r.alias = JSON.stringify(aliasPropres_(a.alias, nom));
   ecrire_('Ressources', r);
   return donnees_(c);
 }
@@ -300,27 +316,111 @@ function supprimerRessource_(c, a) {
 /** Achat ou vente de plusieurs ressources : prix de la fiche (ou prix négocié), stock et trésorerie mis à jour. */
 function echange_(c, a) {
   const sens = a.sens === 'vente' ? 'vente' : 'achat', res = lire_('Ressources');
+  const lieu = sens !== 'vente' ? '' : a.lieu === 'hors' ? 'hors' : a.lieu === 'breche' ? 'breche' : '';
+  if (sens === 'vente' && !lieu) throw new Error('Indiquez où la vente a lieu : à la Brèche ou hors Brèche.');
   const lignes = (Array.isArray(a.lignes) ? a.lignes : []).filter(l => l && Number(l.quantite) > 0);
   if (!lignes.length) throw new Error('Ajoutez au moins une ressource avec une quantité.');
+  const cl = sens === 'vente' && a.client ? lire_('Clients').find(x => x.id === String(a.client)) : null;
+  if (sens === 'vente' && a.client && !cl) throw new Error('Client introuvable.');
+  const ct = sens === 'vente' && a.contrat ? lire_('Contrats').find(x => x.id === String(a.contrat)) : null;
+  if (sens === 'vente' && a.contrat && (!ct || ct.client !== (cl && cl.id))) throw new Error('Contrat introuvable.');
+  if (ct && ct.statut !== 'en_cours') throw new Error('Ce contrat n\'est plus en cours.');
+  const lgC = ct ? json_(ct.lignes, []) : null;
   const vus = {}, faits = [];
   lignes.forEach(l => {
     const r = res.find(x => x.id === String(l.id) && x.actif === '1');
     if (!r) throw new Error('Ressource introuvable.');
     if (vus[r.id]) throw new Error('« ' + r.nom + ' » apparaît deux fois.');
     vus[r.id] = 1;
-    const q = entier_(l.quantite, 1, 10000000), pu = l.prix === '' || l.prix == null ? Number(sens === 'achat' ? r.prix_achat : r.prix_vente) || 0 : montant_(l.prix, 'Prix');
+    const q = entier_(l.quantite, 1, 10000000);
+    const lc = lgC && lgC.find(x => x.ressource === r.id);
+    if (lgC && !lc) throw new Error('« ' + r.nom + ' » ne fait pas partie du contrat.');
+    if (lc && q > (Number(lc.quantite) || 0) - (Number(lc.livre) || 0)) throw new Error('Il ne reste que ' + ((Number(lc.quantite) || 0) - (Number(lc.livre) || 0)) + ' « ' + r.nom + ' » à livrer sur ce contrat.');
+    const pu = lc ? Number(lc.prix) || 0 : l.prix === '' || l.prix == null ? (sens === 'achat' ? Number(r.prix_achat) || 0 : prixClient_(cl, r, lieu)) : montant_(l.prix, 'Prix');
+    if (lc) lc.livre = (Number(lc.livre) || 0) + q;
     if (sens === 'vente' && q > (Number(r.stock) || 0)) throw new Error('Stock insuffisant pour « ' + r.nom + ' » : ' + r.stock + ' en stock.');
     faits.push({ r, q, pu });
   });
   const total = faits.reduce((t, f) => t + f.q * f.pu, 0);
   if (sens === 'achat' && a.verifierCoffre && total > solde_()) throw new Error('Le coffre ne contient que ' + solde_() + ' septimes.');
-  const groupe = uid_('g'), tiers = texte_(a.tiers, 80);
+  const ch = sens === 'achat' && a.chasseur ? lire_('Chasseurs').find(x => x.id === String(a.chasseur)) : null;
+  if (a.chasseur && sens === 'achat' && !ch) throw new Error('Chasseur introuvable.');
+  const groupe = uid_('g'), tiers = texte_(a.tiers, 80) || (ch ? ch.nom : cl ? cl.nom : '');
+  if (ct) { ct.lignes = JSON.stringify(lgC); if (lgC.every(x => (Number(x.livre) || 0) >= (Number(x.quantite) || 0))) ct.statut = 'livre'; ecrire_('Contrats', ct); }
   faits.forEach(f => {
     f.r.stock = String((Number(f.r.stock) || 0) + (sens === 'achat' ? f.q : -f.q)); ecrire_('Ressources', f.r);
-    mouvement_(c, { type: sens, sens: sens === 'achat' ? 'sortie' : 'entree', montant: f.q * f.pu, ressource: f.r.id, quantite: f.q, prix_unitaire: f.pu, tiers, libelle: (sens === 'achat' ? 'Achat' : 'Vente') + ' — ' + f.r.nom + ' × ' + f.q, groupe });
+    mouvement_(c, { type: sens, sens: sens === 'achat' ? 'sortie' : 'entree', montant: f.q * f.pu, ressource: f.r.id, quantite: f.q, prix_unitaire: f.pu, tiers, chasseur: ch ? ch.id : '', client: cl ? cl.id : '', contrat: ct ? ct.id : '', libelle: (sens === 'achat' ? (ch ? 'Gibier de ' + ch.nom : 'Achat') : ct ? 'Livraison du contrat ' + ct.numero : 'Vente ' + (lieu === 'hors' ? 'hors Brèche' : 'à la Brèche')) + ' — ' + f.r.nom + ' × ' + f.q, groupe, lieu });
   });
   return donnees_(c);
 }
+// ---------- Commerce : clients réguliers et contrats ----------
+/** Prix de vente pour un client : son prix spécial s'il en a un, sinon le prix du lieu moins sa remise. */
+function prixClient_(cl, r, lieu) {
+  const base = Number(lieu === 'hors' ? r.prix_vente_hb : r.prix_vente) || 0;
+  if (!cl) return base;
+  const sp = json_(cl.prix, {})[r.id];
+  if (sp !== undefined && sp !== '' && sp !== null) return Number(sp) || 0;
+  const rem = Number(cl.remise) || 0;
+  return rem ? Math.round(base * (1 - rem / 100)) : base;
+}
+function enregistrerClient_(c, a) {
+  const tous = lire_('Clients'), cl = a.id ? tous.find(x => x.id === String(a.id)) : { id: uid_('c') };
+  if (!cl) throw new Error('Client introuvable.');
+  const nom = texte_(a.nom, 60);
+  if (!nom) throw new Error('Indiquez le nom du client.');
+  if (tous.some(x => x.id !== cl.id && normal_(x.nom) === normal_(nom))) throw new Error('Un client porte déjà ce nom.');
+  const res = lire_('Ressources'), prix = {};
+  (Array.isArray(a.prix) ? a.prix : []).forEach(p => { if (p && p.id && p.prix !== '' && p.prix != null && res.some(r => r.id === String(p.id))) prix[String(p.id)] = montant_(p.prix, 'Prix spécial'); });
+  const rem = Number(String(a.remise || 0).replace(',', '.'));
+  if (!isFinite(rem) || rem < 0 || rem > 100) throw new Error('La remise doit être entre 0 et 100 %.');
+  Object.assign(cl, { nom, genre: texte_(a.genre, 40), contact: texte_(a.contact, 80), remise: String(rem), prix: JSON.stringify(prix), note: texte_(a.note, 300), actif: a.actif === false ? '' : '1' });
+  ecrire_('Clients', cl);
+  return donnees_(c);
+}
+function prochainContrat_() {
+  const n = lire_('Contrats').reduce((m, x) => Math.max(m, Number(String(x.numero).replace(/\D/g, '')) || 0), 0) + 1;
+  return 'C-' + String(n).padStart(4, '0');
+}
+/** Nouveau contrat, ou modification (on ne descend pas sous ce qui est déjà livré). */
+function enregistrerContrat_(c, a) {
+  const tous = lire_('Contrats'), ct = a.id ? tous.find(x => x.id === String(a.id)) : null;
+  if (a.id && !ct) throw new Error('Contrat introuvable.');
+  if (ct && ct.statut !== 'en_cours' && ct.statut !== 'livre') throw new Error('Ce contrat est clos.');
+  const cl = lire_('Clients').find(x => x.id === String(a.client));
+  if (!cl) throw new Error('Choisissez le client.');
+  const res = lire_('Ressources'), avant = ct ? json_(ct.lignes, []) : [], vus = {};
+  const lignes = (Array.isArray(a.lignes) ? a.lignes : []).filter(l => l && l.ressource && Number(l.quantite) > 0).map(l => {
+    const r = res.find(x => x.id === String(l.ressource));
+    if (!r) throw new Error('Ressource introuvable.');
+    if (vus[r.id]) throw new Error('« ' + r.nom + ' » apparaît deux fois.');
+    vus[r.id] = 1;
+    const q = entier_(l.quantite, 1, 10000000), livre = Number((avant.find(x => x.ressource === r.id) || {}).livre) || 0;
+    if (q < livre) throw new Error('Déjà ' + livre + ' « ' + r.nom + ' » livrés : la quantité ne peut pas être plus petite.');
+    return { ressource: r.id, quantite: q, prix: l.prix === '' || l.prix == null ? prixClient_(cl, r, a.lieu === 'hors' ? 'hors' : 'breche') : montant_(l.prix, 'Prix'), livre };
+  });
+  avant.forEach(x => { if ((Number(x.livre) || 0) > 0 && !vus[x.ressource]) throw new Error('Une ressource déjà livrée ne peut pas être retirée du contrat.'); });
+  if (!lignes.length) throw new Error('Ajoutez au moins une ressource avec une quantité.');
+  const ech = String(a.echeance || '');
+  if (ech && !/^\d{4}-\d{2}-\d{2}$/.test(ech)) throw new Error('Échéance invalide.');
+  const o = ct || { id: uid_('k'), numero: prochainContrat_(), cree_le: maintenant_().slice(0, 10), par: c.nom };
+  Object.assign(o, { client: cl.id, echeance: ech, lieu: a.lieu === 'hors' ? 'hors' : 'breche', lignes: JSON.stringify(lignes), note: texte_(a.note, 300),
+    statut: lignes.every(l => l.livre >= l.quantite) ? 'livre' : 'en_cours' });
+  ecrire_('Contrats', o);
+  return donnees_(c);
+}
+/** Clore un contrat (le reste ne sera pas livré), l'annuler s'il n'a rien livré, ou le rouvrir. */
+function statutContrat_(c, a) {
+  const ct = lire_('Contrats').find(x => x.id === String(a.id));
+  if (!ct) throw new Error('Contrat introuvable.');
+  const lg = json_(ct.lignes, []), rien = lg.every(l => !(Number(l.livre) || 0));
+  if (a.statut === 'rouvrir') ct.statut = lg.every(l => (Number(l.livre) || 0) >= (Number(l.quantite) || 0)) ? 'livre' : 'en_cours';
+  else if (a.statut === 'clore') { if (ct.statut !== 'en_cours') throw new Error('Ce contrat n\'est pas en cours.'); ct.statut = rien ? 'annule' : 'clos'; }
+  else throw new Error('Action inconnue.');
+  ct.note = texte_(a.motif ? (ct.note ? ct.note + ' — ' : '') + 'Clos : ' + a.motif : ct.note, 300);
+  ecrire_('Contrats', ct);
+  return donnees_(c);
+}
+
 /** Inventaire : on note la quantité réellement comptée (sans argent). */
 function inventaire_(c, a) {
   const res = lire_('Ressources'), lignes = Array.isArray(a.lignes) ? a.lignes : [];
@@ -335,6 +435,49 @@ function inventaire_(c, a) {
     mouvement_(c, { type: 'inventaire', sens: '', montant: 0, ressource: r.id, quantite: q - avant, libelle: 'Inventaire — ' + r.nom + ' : ' + avant + ' → ' + q + (texte_(a.motif, 120) ? ' (' + texte_(a.motif, 120) + ')' : ''), groupe });
   });
   if (!n) throw new Error('Aucune quantité n\'a changé.');
+  return donnees_(c);
+}
+
+/** Autres noms d'une ressource (ex. nom anglais lu sur une capture) : sans doublon, sans le nom lui-même, 30 au plus. */
+function json_(v, defaut) { try { return v ? JSON.parse(v) : defaut; } catch (e) { return defaut; } }
+function aliasPropres_(liste, nom) {
+  const vus = {}, res = [];
+  (Array.isArray(liste) ? liste : String(liste || '').split(/[,;\n]/)).forEach(x => {
+    const t = texte_(x, 80), k = normal_(t);
+    if (t && k !== normal_(nom) && !vus[k] && res.length < 30) { vus[k] = 1; res.push(t); }
+  });
+  return res;
+}
+/** Inventaire depuis des captures d'écran : nouveaux stocks, ressources à créer, noms lus à retenir. */
+function inventaireCapture_(c, a) {
+  const res = lire_('Ressources'), groupe = uid_('g'), motif = texte_(a.motif, 80);
+  let n = 0;
+  // noms lus choisis à la main : retenus pour reconnaître la ressource aux prochaines captures
+  (Array.isArray(a.alias) ? a.alias : []).slice(0, 200).forEach(x => {
+    const r = x && res.find(y => y.id === String(x.id)), lu = texte_(x && x.lu, 80);
+    if (!r || !lu) return;
+    const l = json_(r.alias, []);
+    if (normal_(lu) === normal_(r.nom) || l.some(y => normal_(y) === normal_(lu))) return;
+    l.push(lu); r.alias = JSON.stringify(aliasPropres_(l, r.nom)); ecrire_('Ressources', r);
+  });
+  (Array.isArray(a.lignes) ? a.lignes : []).slice(0, 500).forEach(l => {
+    const q = entier_(l && l.quantite, 0, 10000000, 'Quantité');
+    let r = l && l.id ? res.find(x => x.id === String(l.id)) : null;
+    if (!r && l && l.nom) {
+      const nom = texte_(l.nom, 60);
+      if (!nom) return;
+      r = res.find(x => normal_(x.nom) === normal_(nom));
+      if (!r) {
+        r = { id: uid_('r'), nom, categorie: texte_(l.categorie, 40) || 'Divers', prix_achat: '0', prix_vente: '0', prix_vente_hb: '0', stock: '0', seuil: '0', actif: '1', note: '', alias: '' };
+        ecrire_('Ressources', r); res.push(r);
+      } else if (r.actif !== '1') { r.actif = '1'; }
+    }
+    if (!r) return;
+    const avant = Number(r.stock) || 0;
+    if (q === avant) return;
+    r.stock = String(q); ecrire_('Ressources', r); n++;
+    mouvement_(c, { type: 'inventaire', sens: '', montant: 0, ressource: r.id, quantite: q - avant, libelle: 'Inventaire — ' + r.nom + ' : ' + avant + ' → ' + q + (motif ? ' (' + motif + ')' : ''), groupe });
+  });
   return donnees_(c);
 }
 
