@@ -5,8 +5,9 @@
   const S = { jeton: null, d: null, page: 'accueil', f: {} };
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const num = v => { const n = Number(String(v == null ? '' : v).replace(',', '.').replace(/\s/g, '')); return isFinite(n) ? n : 0; };
-  const fmtS = n => Math.round(num(n)).toLocaleString('fr-FR') + ' septime' + (Math.abs(Math.round(num(n))) > 1 ? 's' : '');
-  const fmtN = n => Math.round(num(n)).toLocaleString('fr-FR');
+  const arr2 = n => Math.round(num(n) * 100) / 100;
+  const fmtS = n => arr2(n).toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' septime' + (Math.abs(arr2(n)) >= 2 ? 's' : '');
+  const fmtN = n => arr2(n).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
   const normal = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   const fmtD = s => { if (!s) return ''; const [d, h] = String(s).split(' '); const p = d.split('-'); return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] + (h ? ' ' + h : '') : s; };
   const lire = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
@@ -111,7 +112,7 @@
   const vide = t => '<p class="vide">' + t + '</p>';
   const res = id => (S.d.ressources || []).find(r => r.id === id);
   const signe = m => (m.sens === 'entree' ? 1 : m.sens === 'sortie' ? -1 : 0) * m.montant;
-  const TYPES = { recette: 'Recette', depense: 'Dépense', permis: 'Permis', achat: 'Achat', vente: 'Vente', ajustement: 'Ajustement', inventaire: 'Inventaire' };
+  const TYPES = { recette: 'Recette', depense: 'Dépense', permis: 'Permis', achat: 'Achat', vente: 'Vente', ajustement: 'Ajustement', inventaire: 'Inventaire', troc: 'Échange' };
   const ilya = jours => { const d = new Date(); d.setDate(d.getDate() - jours); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
   const ligneMvt = (m, admin) => {
     const r = m.ressource ? res(m.ressource) : null;
@@ -140,9 +141,9 @@
 
   R.tresorerie = () => {
     const d = S.d, admin = d.moi.admin, q = normal(S.f.tq || ''), t = S.f.tt || '';
-    const l = d.mouvements.filter(m => m.sens || t === 'inventaire').filter(m => (!t || m.type === t) && (!q || normal(m.libelle + ' ' + m.tiers + ' ' + m.par).indexOf(q) >= 0));
+    const l = d.mouvements.filter(m => m.sens || m.type === 'troc' || t === 'inventaire').filter(m => (!t || m.type === t) && (!q || normal(m.libelle + ' ' + m.tiers + ' ' + m.par).indexOf(q) >= 0));
     const ent = l.reduce((s, m) => s + (m.sens === 'entree' ? m.montant : 0), 0), sor = l.reduce((s, m) => s + (m.sens === 'sortie' ? m.montant : 0), 0);
-    const types = ['', 'recette', 'depense', 'permis', 'achat', 'vente', 'ajustement', 'inventaire'];
+    const types = ['', 'recette', 'depense', 'permis', 'achat', 'vente', 'troc', 'ajustement', 'inventaire'];
     $('page').innerHTML = entete('Trésorerie', 'Chaque entrée et chaque sortie du coffre. Permis, achats et ventes s\'y inscrivent tout seuls.',
       '<button class="btn vert" data-act="op" data-v="entree">+ Recette</button><button class="btn cuir" data-act="op" data-v="sortie">− Dépense</button>' + '<button class="btn" data-act="coffre">⚖ Ajustement du coffre</button>') +
       '<div class="chiffres"><div class="chiffre coffre"><b>' + esc(fmtS(d.solde)) + '</b><small>dans le coffre</small></div><div class="chiffre"><b class="plus">+ ' + esc(fmtS(ent)) + '</b><small>entrées (selon le filtre)</small></div><div class="chiffre"><b class="moins">− ' + esc(fmtS(sor)) + '</b><small>sorties (selon le filtre)</small></div></div>' +
@@ -223,25 +224,38 @@
     const base = lieu === 'hors' ? r.prix_vente_hb : r.prix_vente;
     if (!c) return base;
     if (c.prix[r.id] !== undefined) return num(c.prix[r.id]);
-    return c.remise ? Math.round(base * (1 - c.remise / 100)) : base;
+    return c.remise ? arr2(base * (1 - c.remise / 100)) : base;
   }
   const achatsDe = c => S.d.mouvements.filter(m => m.type === 'vente' && (m.client ? m.client === c.id : normal(m.tiers) === normal(c.nom)));
   const resteL = l => Math.max(0, l.quantite - (l.livre || 0));
   const STATUTS_CT = { en_cours: ['En cours', 'ok'], livre: ['Livré', 'ok'], clos: ['Clos', 'retire'], annule: ['Annulé', 'retire'] };
   const aujourdhui = () => ilya(0);
+  const TYPES_CT = { vente: ['Vente', 'On livre, le client paie'], achat: ['Achat', 'On reçoit, on paie'], echange: ['Échange', 'On donne et on reçoit'] };
+  const valeurReste = (k, sens) => k.lignes.filter(l => l.sens === sens).reduce((t, l) => t + resteL(l) * l.prix, 0);
   function carteContrat(k) {
     const c = clientDe(k.client), tot = k.lignes.reduce((t, l) => t + l.quantite, 0), liv = k.lignes.reduce((t, l) => t + Math.min(l.livre || 0, l.quantite), 0);
-    const reste = k.lignes.reduce((t, l) => t + resteL(l) * l.prix, 0), retard = k.statut === 'en_cours' && k.echeance && k.echeance < aujourdhui();
-    const pret = k.statut === 'en_cours' && k.lignes.some(l => resteL(l) && (res(l.ressource) || {}).stock > 0);
-    return '<article class="contrat' + (k.statut !== 'en_cours' ? ' fini' : '') + (retard ? ' retard' : '') + '"><header><div><span class="num-permis">' + esc(k.numero) + '</span> <b>' + esc(c ? c.nom : 'Client supprimé') + '</b>' +
-      '<div class="meta">Passé le ' + esc(fmtD(k.cree_le)) + (k.echeance ? ' · à livrer pour le <span class="' + (retard ? 'moins' : '') + '">' + esc(fmtD(k.echeance)) + (retard ? ' (en retard)' : '') + '</span>' : '') + ' · ' + (k.lieu === 'hors' ? 'hors Brèche' : 'à la Brèche') + '</div></div>' +
+    const retard = k.statut === 'en_cours' && k.echeance && k.echeance < aujourdhui();
+    const pret = k.statut === 'en_cours' && k.lignes.some(l => resteL(l) && (l.sens === 'recoit' || (res(l.ressource) || {}).stock > 0));
+    const ligneC = l => { const r = res(l.ressource), rs = resteL(l), donne = l.sens === 'donne';
+      return '<tr><td>' + (k.type === 'echange' ? '<span class="sens-l ' + l.sens + '">' + (donne ? '→' : '←') + '</span> ' : '') + esc(r ? r.nom : '?') + '<small>' + (k.type === 'echange' ? 'valeur ' : '') + esc(fmtS(l.prix)) + ' la pièce</small></td><td class="num">' + fmtN(Math.min(l.livre || 0, l.quantite)) + ' / ' + fmtN(l.quantite) + '</td>' +
+        '<td class="num">' + (rs ? '<b>' + (donne ? 'reste ' : 'à recevoir ') + fmtN(rs) + '</b>' + (k.statut === 'en_cours' && r && donne ? '<br><span class="meta">' + fmtN(r.stock) + ' en stock</span>' : '') : '<span class="plus">✓ ' + (donne ? 'livré' : 'reçu') + '</span>') + '</td></tr>'; };
+    const corps = k.type === 'echange'
+      ? '<table class="ct-lignes"><tbody><tr class="ct-sens"><td colspan="3">Nous donnons</td></tr>' + k.lignes.filter(l => l.sens === 'donne').map(ligneC).join('') + '<tr class="ct-sens"><td colspan="3">Nous recevons</td></tr>' + k.lignes.filter(l => l.sens === 'recoit').map(ligneC).join('') + '</tbody></table>'
+      : '<table class="ct-lignes"><tbody>' + k.lignes.map(ligneC).join('') + '</tbody></table>';
+    let pied;
+    if (k.statut !== 'en_cours') pied = 'Contrat ' + STATUTS_CT[k.statut][0].toLowerCase();
+    else if (k.type === 'vente') pied = 'Reste à encaisser : <b>' + esc(fmtS(valeurReste(k, 'donne'))) + '</b>';
+    else if (k.type === 'achat') pied = 'Reste à payer : <b>' + esc(fmtS(valeurReste(k, 'recoit'))) + '</b>';
+    else { const vd = k.lignes.filter(l => l.sens === 'donne').reduce((t, l) => t + l.quantite * l.prix, 0), vr = k.lignes.filter(l => l.sens === 'recoit').reduce((t, l) => t + l.quantite * l.prix, 0), e = vr - vd;
+      pied = 'Valeurs : ' + esc(fmtS(vd)) + ' donnés / ' + esc(fmtS(vr)) + ' reçus' + (e ? ' <span class="' + (e > 0 ? 'plus' : 'moins') + '">(' + (e > 0 ? '+' : '−') + fmtN(Math.abs(e)) + ')</span>' : ' <span class="plus">(équilibré)</span>'); }
+    const verbe = k.type === 'vente' ? 'Livrer' : k.type === 'achat' ? 'Réceptionner' : 'Échanger';
+    return '<article class="contrat t-' + k.type + (k.statut !== 'en_cours' ? ' fini' : '') + (retard ? ' retard' : '') + '"><header><div><span class="type-ct">' + TYPES_CT[k.type][0] + '</span> <span class="num-permis">' + esc(k.numero) + '</span> <b>' + esc(c ? c.nom : 'Partenaire supprimé') + '</b>' +
+      '<div class="meta">Passé le ' + esc(fmtD(k.cree_le)) + (k.echeance ? ' · pour le <span class="' + (retard ? 'moins' : '') + '">' + esc(fmtD(k.echeance)) + (retard ? ' (en retard)' : '') + '</span>' : '') + (k.type === 'vente' ? ' · ' + (k.lieu === 'hors' ? 'hors Brèche' : 'à la Brèche') : '') + '</div></div>' +
       '<span class="pastille ' + STATUTS_CT[k.statut][1] + '">' + STATUTS_CT[k.statut][0] + '</span></header>' +
-      '<div class="jauge" title="' + liv + ' / ' + tot + ' pièces livrées"><i style="width:' + (tot ? Math.round(100 * liv / tot) : 0) + '%"></i></div>' +
-      '<table class="ct-lignes"><tbody>' + k.lignes.map(l => { const r = res(l.ressource), rs = resteL(l);
-        return '<tr><td>' + esc(r ? r.nom : '?') + '<small>' + esc(fmtS(l.prix)) + ' la pièce</small></td><td class="num">' + fmtN(Math.min(l.livre || 0, l.quantite)) + ' / ' + fmtN(l.quantite) + '</td><td class="num">' + (rs ? '<b>reste ' + fmtN(rs) + '</b>' + (k.statut === 'en_cours' && r ? '<br><span class="meta">' + fmtN(r.stock) + ' en stock</span>' : '') : '<span class="plus">✓ livré</span>') + '</td></tr>'; }).join('') + '</tbody></table>' +
+      '<div class="jauge" title="' + liv + ' / ' + tot + ' pièces"><i style="width:' + (tot ? Math.round(100 * liv / tot) : 0) + '%"></i></div>' + corps +
       (k.note ? '<p class="meta ct-note">' + esc(k.note) + '</p>' : '') +
-      '<footer><span>' + (k.statut === 'en_cours' ? 'Reste à encaisser : <b>' + esc(fmtS(reste)) + '</b>' : 'Contrat ' + STATUTS_CT[k.statut][0].toLowerCase()) + '</span><span class="act">' +
-      (k.statut === 'en_cours' ? '<button class="btn petit vert" data-act="livrer" data-id="' + esc(k.id) + '"' + (pret ? '' : ' disabled title="Rien en stock à livrer"') + '>Livrer</button><button class="btn petit" data-act="contrat" data-id="' + esc(k.id) + '">Modifier</button><button class="btn petit danger" data-act="clore" data-id="' + esc(k.id) + '">Clore</button>'
+      '<footer><span>' + pied + '</span><span class="act">' +
+      (k.statut === 'en_cours' ? '<button class="btn petit vert" data-act="livrer" data-id="' + esc(k.id) + '"' + (pret ? '' : ' disabled title="Rien en stock à livrer"') + '>' + verbe + '</button><button class="btn petit" data-act="contrat" data-id="' + esc(k.id) + '">Modifier</button><button class="btn petit danger" data-act="clore" data-id="' + esc(k.id) + '">Clore</button>'
         : '<button class="btn petit" data-act="rouvrir" data-id="' + esc(k.id) + '">Rouvrir</button>') + '</span></footer></article>';
   }
   R.commerce = () => {
@@ -249,23 +263,24 @@
     const ks = (d.contrats || []).filter(k => f === 'tous' || (f === 'finis' ? k.statut !== 'en_cours' : k.statut === 'en_cours'))
       .sort((a, b) => (a.statut === 'en_cours' ? 0 : 1) - (b.statut === 'en_cours' ? 0 : 1) || (a.echeance || '9999').localeCompare(b.echeance || '9999') || b.numero.localeCompare(a.numero));
     const enCours = (d.contrats || []).filter(k => k.statut === 'en_cours');
-    const piecesRestantes = enCours.reduce((t, k) => t + k.lignes.reduce((u, l) => u + resteL(l), 0), 0);
-    const valeurRestante = enCours.reduce((t, k) => t + k.lignes.reduce((u, l) => u + resteL(l) * l.prix, 0), 0);
+    const piecesRestantes = enCours.reduce((t, k) => t + k.lignes.filter(l => l.sens === 'donne').reduce((u, l) => u + resteL(l), 0), 0);
+    const piecesAttendues = enCours.reduce((t, k) => t + k.lignes.filter(l => l.sens === 'recoit').reduce((u, l) => u + resteL(l), 0), 0);
+    const aEncaisser = enCours.filter(k => k.type === 'vente').reduce((t, k) => t + valeurReste(k, 'donne'), 0), aPayer = enCours.filter(k => k.type === 'achat').reduce((t, k) => t + valeurReste(k, 'recoit'), 0);
     const cl = (d.clients || []).slice().sort((a, b) => (b.actif === '1') - (a.actif === '1') || a.nom.localeCompare(b.nom, 'fr'));
     const ventesMois = d.mouvements.filter(m => m.type === 'vente' && m.client && String(m.date).slice(0, 7) === mois).reduce((t, m) => t + m.montant, 0);
     // ce qu'il faut encore livrer, toutes commandes confondues, face au stock
-    const besoin = {}; enCours.forEach(k => k.lignes.forEach(l => { if (resteL(l)) besoin[l.ressource] = (besoin[l.ressource] || 0) + resteL(l); }));
+    const besoin = {}; enCours.forEach(k => k.lignes.forEach(l => { if (l.sens === 'donne' && resteL(l)) besoin[l.ressource] = (besoin[l.ressource] || 0) + resteL(l); }));
     const manques = Object.keys(besoin).map(id => ({ r: res(id), n: besoin[id] })).filter(x => x.r && x.r.stock < x.n);
-    $('page').innerHTML = entete('Commerce', 'Les clients réguliers de la compagnie (Châtellerie, tavernes, boucherie…), leurs prix spéciaux et les contrats à livrer.',
+    $('page').innerHTML = entete('Commerce', 'Les clients réguliers de la compagnie (Châtellerie, tavernes, boucherie…), leurs prix spéciaux et les contrats de vente, d\'achat et d\'échange.',
       '<button class="btn vert" data-act="echange" data-v="vente">Vendre</button><button class="btn" data-act="client">+ Client</button><button class="btn plein" data-act="contrat">+ Contrat</button>') +
       '<div class="chiffres"><div class="chiffre"><b>' + enCours.length + '</b><small>contrat' + (enCours.length > 1 ? 's' : '') + ' en cours</small></div>' +
-      '<div class="chiffre"><b>' + fmtN(piecesRestantes) + '</b><small>pièces encore à livrer</small></div>' +
-      '<div class="chiffre"><b>' + esc(fmtS(valeurRestante)) + '</b><small>à encaisser à la livraison</small></div>' +
+      '<div class="chiffre"><b>' + fmtN(piecesRestantes) + '</b><small>pièces encore à livrer' + (piecesAttendues ? ' · ' + fmtN(piecesAttendues) + ' à recevoir' : '') + '</small></div>' +
+      '<div class="chiffre"><b>' + esc(fmtS(aEncaisser)) + '</b><small>à encaisser' + (aPayer ? ' · ' + esc(fmtS(aPayer)) + ' à payer' : '') + '</small></div>' +
       '<div class="chiffre"><b>' + esc(fmtS(ventesMois)) + '</b><small>vendus aux clients en ' + esc(nomMois(mois)) + '</small></div>' +
       (manques.length ? '<div class="chiffre alerte"><b>' + manques.length + '</b><small>à trouver pour les contrats : ' + esc(manques.map(x => x.r.nom + ' (manque ' + fmtN(x.n - x.r.stock) + ')').join(', ')) + '</small></div>' : '') + '</div>' +
       '<section class="bloc"><h2>Contrats <span class="filtres en-titre">' + [['en_cours', 'En cours'], ['finis', 'Terminés'], ['tous', 'Tous']].map(x => '<button data-act="filtre" data-k="kf" data-v="' + x[0] + '" class="' + (x[0] === f ? 'on' : '') + '">' + x[1] + '</button>').join('') + '</span></h2>' +
-      (ks.length ? '<div class="contrats">' + ks.map(carteContrat).join('') + '</div>' : vide(f === 'en_cours' ? 'Aucun contrat en cours. Quand un client commande (ex. : 20 peaux de loup), créez un contrat avec « + Contrat » : l\'appli suivra ce qui reste à livrer.' : 'Aucun contrat.')) + '</section>' +
-      '<section class="bloc"><h2>Clients réguliers <small>' + cl.filter(c => c.actif === '1').length + '</small></h2>' +
+      (ks.length ? '<div class="contrats">' + ks.map(carteContrat).join('') + '</div>' : vide(f === 'en_cours' ? 'Aucun contrat en cours. Créez-en un avec « + Contrat » : une vente (ex. : 20 peaux de loup pour une taverne), un achat ou un échange. L\'appli suit ce qui reste à livrer ou à recevoir.' : 'Aucun contrat.')) + '</section>' +
+      '<section class="bloc"><h2>Clients et partenaires <small>' + cl.filter(c => c.actif === '1').length + '</small></h2>' +
       (cl.length ? '<div class="defile"><table><thead><tr><th>Client</th><th>Prix</th><th class="num">Ce mois-ci</th><th class="num">Depuis le début</th><th>Dernier achat</th><th class="num">Contrats en cours</th><th></th></tr></thead><tbody>' +
         cl.map(c => { const a = achatsDe(c), m = a.filter(x => String(x.date).slice(0, 7) === mois), n = Object.keys(c.prix).length, kc = enCours.filter(k => k.client === c.id).length;
           return '<tr' + (c.actif === '1' ? '' : ' class="eteint"') + '><td><b>' + esc(c.nom) + '</b>' + (c.genre ? ' <span class="meta">' + esc(c.genre) + '</span>' : '') + (c.actif === '1' ? '' : ' <span class="meta">(inactif)</span>') + (c.contact ? '<br><span class="meta">' + esc(c.contact) + '</span>' : '') + '</td>' +
@@ -293,13 +308,13 @@
   // ---------- fenêtres ----------
   function ouvrirOperation(sens) {
     fenetre({ titre: sens === 'entree' ? 'Nouvelle recette' : 'Nouvelle dépense', html:
-      '<div class="rang">' + champ('op-m', 'Montant (septimes)', '', 'type="number" min="1" step="1" inputmode="numeric"') + champ('op-t', sens === 'entree' ? 'Reçu de (facultatif)' : 'Payé à (facultatif)', '', 'maxlength="80"') + '</div>' +
+      '<div class="rang">' + champ('op-m', 'Montant (septimes)', '', 'type="number" min="1" step="0.01" inputmode="decimal"') + champ('op-t', sens === 'entree' ? 'Reçu de (facultatif)' : 'Payé à (facultatif)', '', 'maxlength="80"') + '</div>' +
       champ('op-l', 'Motif', '', 'maxlength="120" placeholder="' + (sens === 'entree' ? 'Ex. : prime de la Châtellerie' : 'Ex. : réparation de la cabane') + '"'),
       boutons: [{ t: 'Annuler' }, { t: 'Enregistrer', cls: sens === 'entree' ? 'vert' : 'cuir', f: async () => { maj(await api('operation', { sens, montant: val('op-m'), tiers: val('op-t'), libelle: val('op-l') })); toast(sens === 'entree' ? 'Recette enregistrée.' : 'Dépense enregistrée.'); } }] });
   }
   function ouvrirCoffre() {
     fenetre({ titre: 'Ajustement du coffre', html: '<p class="aide">D\'après le registre, le coffre contient <b>' + esc(fmtS(S.d.solde)) + '</b>. Indiquez ce qu\'il contient vraiment : l\'écart est noté dans le registre.</p>' +
-      champ('co-r', 'Montant réellement dans le coffre', S.d.solde, 'type="number" min="0" step="1" inputmode="numeric"') + '<p class="total" id="co-e"></p>' + champ('co-m', 'Motif (facultatif)', '', 'maxlength="120" placeholder="Ex. : comptage du soir, erreur de rendu de monnaie"'),
+      champ('co-r', 'Montant réellement dans le coffre', S.d.solde, 'type="number" min="0" step="0.01" inputmode="decimal"') + '<p class="total" id="co-e"></p>' + champ('co-m', 'Motif (facultatif)', '', 'maxlength="120" placeholder="Ex. : comptage du soir, erreur de rendu de monnaie"'),
       ouvert: () => { const f = () => { const e = num(val('co-r')) - S.d.solde; $('co-e').innerHTML = !e ? '<small>Le coffre correspond au registre.</small>' : '<span class="' + (e > 0 ? 'plus' : 'moins') + '">' + (e > 0 ? '+ ' : '− ') + esc(fmtS(Math.abs(e))) + '</span><small>' + (e > 0 ? 'de plus que le registre (notée en entrée)' : 'de moins que le registre (notée en sortie)') + '</small>'; }; $('co-r').addEventListener('input', f); f(); },
       boutons: [{ t: 'Annuler' }, { t: 'Ajuster', cls: 'plein', f: async () => { maj(await api('ajusterCoffre', { reel: val('co-r'), motif: val('co-m') })); toast('Coffre ajusté.'); } }] });
   }
@@ -307,7 +322,7 @@
     fenetre({ titre: 'Délivrer un permis de chasse', html: '<p class="aide">Le permis est valable à vie. Son prix entre dans le coffre.</p>' +
       '<div class="rang">' + champ('pe-n', 'Nom du chasseur', '', 'maxlength="60" autocomplete="off"') + champ('pe-r', 'Race (facultatif)', '', 'maxlength="40" list="pe-races"') + '</div>' +
       '<datalist id="pe-races">' + ['Nordique', 'Impérial', 'Brétonne', 'Rougegarde', 'Altmer', 'Bosmer', 'Dunmer', 'Orque', 'Khajiit', 'Argonien'].map(x => '<option value="' + x + '">').join('') + '</datalist>' +
-      champ('pe-p', 'Prix payé (septimes)', S.d.params.prix_permis, 'type="number" min="0" step="1" inputmode="numeric"') + zone('pe-no', 'Note (facultatif)', ''),
+      champ('pe-p', 'Prix payé (septimes)', S.d.params.prix_permis, 'type="number" min="0" step="0.01" inputmode="decimal"') + zone('pe-no', 'Note (facultatif)', ''),
       boutons: [{ t: 'Annuler' }, { t: 'Délivrer le permis', cls: 'plein', f: async () => {
         const d = await api('delivrerPermis', { nom: val('pe-n'), race: val('pe-r'), prix: val('pe-p'), note: val('pe-no') });
         maj(d); toast('Permis délivré.'); setTimeout(() => voirPermis(d.nouveau), 0); } }] });
@@ -366,8 +381,8 @@
     const r = id ? res(id) : null, cats = [...new Set(S.d.ressources.map(x => x.categorie).filter(Boolean))].sort();
     fenetre({ titre: r ? r.nom : 'Nouvelle ressource', html:
       '<div class="rang nom-cat">' + champ('re-n', 'Nom', r && r.nom, 'maxlength="60"') + champ('re-c', 'Catégorie', r ? r.categorie : '', 'maxlength="40" list="re-cats" placeholder="Peaux, Viandes…"') + '</div><datalist id="re-cats">' + cats.map(c => '<option value="' + esc(c) + '">').join('') + '</datalist>' +
-      '<fieldset class="cadre-prix"><legend>Prix à l\'unité</legend><div class="rang trois">' + champ('re-pa', 'Achat', r ? r.prix_achat : 0, 'type="number" min="0" step="1" inputmode="numeric"', 'septimes') +
-        champ('re-pv', 'Vente à la Brèche', r ? r.prix_vente : 0, 'type="number" min="0" step="1" inputmode="numeric"', 'septimes') + champ('re-ph', 'Vente hors Brèche', r ? r.prix_vente_hb : 0, 'type="number" min="0" step="1" inputmode="numeric"', 'septimes') + '</div>' +
+      '<fieldset class="cadre-prix"><legend>Prix à l\'unité</legend><div class="rang trois">' + champ('re-pa', 'Achat', r ? r.prix_achat : 0, 'type="number" min="0" step="0.01" inputmode="decimal"', 'septimes') +
+        champ('re-pv', 'Vente à la Brèche', r ? r.prix_vente : 0, 'type="number" min="0" step="0.01" inputmode="decimal"', 'septimes') + champ('re-ph', 'Vente hors Brèche', r ? r.prix_vente_hb : 0, 'type="number" min="0" step="0.01" inputmode="decimal"', 'septimes') + '</div>' +
         '<p class="marges">Marge par pièce : <b id="re-marge"></b> à la Brèche · <b id="re-marge2"></b> hors Brèche</p></fieldset>' +
       '<div class="rang">' + (r ? '<div class="champ stock-actuel"><span class="lib">Stock actuel</span><b>' + fmtN(r.stock) + '</b><small>Acheter, Vendre ou Inventaire pour le changer</small></div>' : champ('re-s', 'Stock de départ', 0, 'type="number" min="0" step="1" inputmode="numeric"')) + champ('re-se', 'Seuil d\'alerte', r ? r.seuil : 0, 'type="number" min="0" step="1" inputmode="numeric"', 'pièces') + '</div>' +
       champ('re-al', 'Autres noms (facultatif)', r ? (r.alias || []).join(', ') : '', 'maxlength="600" placeholder="Ex. : Deer Hide, Peau de cerf (Fine) — séparés par des virgules"') +
@@ -381,7 +396,7 @@
     const rs = S.d.ressources.filter(r => r.actif === '1').sort((a, b) => (a.categorie || '').localeCompare(b.categorie || '', 'fr') || a.nom.localeCompare(b.nom, 'fr'));
     if (!rs.length) return toast('Ajoutez d\'abord des ressources.', true);
     const opts = '<option value="">— Ressource —</option>' + [...new Set(rs.map(r => r.categorie || 'Divers'))].map(c => '<optgroup label="' + esc(c) + '">' + rs.filter(r => (r.categorie || 'Divers') === c).map(r => '<option value="' + esc(r.id) + '">' + esc(r.nom) + ' (' + fmtN(r.stock) + ')</option>').join('') + '</optgroup>').join('');
-    const ligne = () => '<tr><td><select class="e-r">' + opts + '</select></td><td style="width:110px"><input class="e-q" type="number" min="1" step="1" placeholder="Qté"></td><td style="width:130px"><input class="e-p" type="number" min="0" step="1" placeholder="Prix"></td><td class="num e-t" style="width:130px"></td><td style="width:44px"><button type="button" class="btn petit e-x" aria-label="Retirer la ligne">✕</button></td></tr>';
+    const ligne = () => '<tr><td><select class="e-r">' + opts + '</select></td><td style="width:110px"><input class="e-q" type="number" min="1" step="1" placeholder="Qté"></td><td style="width:130px"><input class="e-p" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Prix"></td><td class="num e-t" style="width:130px"></td><td style="width:44px"><button type="button" class="btn petit e-x" aria-label="Retirer la ligne">✕</button></td></tr>';
     let lieu = sens === 'vente' ? (lire('gc-lieu') || 'breche') : '';
     const prixDe = r => sens === 'achat' ? r.prix_achat : prixClient(clientDe($('e-cl') && $('e-cl').value), r, lieu);
     fenetre({ titre: sens === 'achat' ? 'Acheter des ressources' : 'Vendre des ressources', large: true, html:
@@ -437,7 +452,7 @@
   function ouvrirReglages() {
     const p = S.d.params;
     fenetre({ titre: 'Réglages', html: '<div class="rang">' + champ('rg-n', 'Nom de l\'appli', p.nom, 'maxlength="60"') + champ('rg-s', 'Sous-titre', p.sous_titre, 'maxlength="80"') + '</div>' +
-      '<div class="rang">' + champ('rg-p', 'Prix du permis par défaut', p.prix_permis, 'type="number" min="0" step="1"') + champ('rg-c', 'Coffre au départ', p.coffre_depart, 'type="number" min="0" step="1"') + '</div>' +
+      '<div class="rang">' + champ('rg-p', 'Prix du permis par défaut', p.prix_permis, 'type="number" min="0" step="0.01" inputmode="decimal"') + champ('rg-c', 'Coffre au départ', p.coffre_depart, 'type="number" min="0" step="0.01" inputmode="decimal"') + '</div>' +
       '<p class="aide">Le coffre au départ est ce qu\'il y avait avant le premier mouvement du registre.</p>',
       boutons: [{ t: 'Annuler' }, { t: 'Enregistrer', cls: 'plein', f: async () => { maj(await api('parametres', { nom: val('rg-n'), sous_titre: val('rg-s'), prix_permis: val('rg-p'), coffre_depart: val('rg-c') })); toast('Réglages enregistrés.'); } }] });
   }
@@ -452,7 +467,7 @@
     return '<option value="">' + (vide || '— Ressource —') + '</option>' + [...new Set(rs.map(r => r.categorie || 'Divers'))].map(c => '<optgroup label="' + esc(c) + '">' + rs.filter(r => (r.categorie || 'Divers') === c).map(r => '<option value="' + esc(r.id) + '"' + (r.id === v ? ' selected' : '') + '>' + esc(r.nom) + '</option>').join('') + '</optgroup>').join(''); };
   function ouvrirClient(id) {
     const c = clientDe(id), genres = [...new Set(['Châtellerie', 'Taverne', 'Boucherie', 'Marchand', 'Forgeron', 'Tannerie'].concat((S.d.clients || []).map(x => x.genre).filter(Boolean)))];
-    const lp = (rid, p) => '<tr><td><select class="cp-r">' + optsRessources(rid) + '</select></td><td style="width:150px"><input class="cp-p" type="number" min="0" step="1" value="' + esc(p == null ? '' : p) + '" placeholder="Prix"></td><td class="meta cp-n" style="width:170px"></td><td style="width:44px"><button type="button" class="btn petit cp-x" aria-label="Retirer">✕</button></td></tr>';
+    const lp = (rid, p) => '<tr><td><select class="cp-r">' + optsRessources(rid) + '</select></td><td style="width:150px"><input class="cp-p" type="number" min="0" step="0.01" inputmode="decimal" value="' + esc(p == null ? '' : p) + '" placeholder="Prix"></td><td class="meta cp-n" style="width:170px"></td><td style="width:44px"><button type="button" class="btn petit cp-x" aria-label="Retirer">✕</button></td></tr>';
     const prix = c ? Object.keys(c.prix) : [];
     fenetre({ titre: c ? c.nom : 'Nouveau client', large: true, html:
       '<div class="rang">' + champ('cl-n', 'Nom', c && c.nom, 'maxlength="60" placeholder="Ex. : Taverne du Pendu"') + champ('cl-g', 'Type', c && c.genre, 'maxlength="40" list="cl-gl" placeholder="Taverne, boucherie…"') + '</div><datalist id="cl-gl">' + genres.map(g => '<option value="' + esc(g) + '">').join('') + '</datalist>' +
@@ -487,49 +502,81 @@
   }
   function ouvrirContrat(id, client) {
     const k = id ? S.d.contrats.find(x => x.id === id) : null, cls = clientsActifs();
-    if (!cls.length) return toast('Ajoutez d\'abord un client avec « + Client ».', true);
-    let lieu = k ? k.lieu : 'breche';
-    const lc = (l) => '<tr data-livre="' + (l ? l.livre || 0 : 0) + '"><td><select class="k-r">' + optsRessources(l && l.ressource) + '</select></td><td style="width:110px"><input class="k-q" type="number" min="' + Math.max(1, l ? l.livre || 0 : 1) + '" step="1" placeholder="Qté" value="' + (l ? l.quantite : '') + '"></td><td style="width:130px"><input class="k-p" type="number" min="0" step="1" placeholder="Prix" value="' + (l ? l.prix : '') + '"' + (l ? '' : ' data-auto="1"') + '></td><td class="num k-t" style="width:120px"></td><td style="width:44px">' + (l && l.livre ? '<span class="meta" title="Déjà livré">' + l.livre + ' livré(s)</span>' : '<button type="button" class="btn petit k-x" aria-label="Retirer la ligne">✕</button>') + '</td></tr>';
-    fenetre({ titre: k ? 'Contrat ' + k.numero : 'Nouveau contrat', large: true, html:
-      '<div class="rang">' + liste('k-cl', 'Client', [['', '— Choisir —']].concat(cls.map(c => [c.id, c.nom])), k ? k.client : client || '') + champ('k-e', 'À livrer pour le (facultatif)', k ? k.echeance : '', 'type="date"') + '</div>' +
-      '<div class="champ"><span class="lib">Livraison</span><div class="lieux" role="radiogroup">' + [['breche', 'À la Brèche'], ['hors', 'Hors Brèche']].map(x => '<button type="button" role="radio" data-lieu="' + x[0] + '" aria-checked="' + (x[0] === lieu) + '" class="' + (x[0] === lieu ? 'on' : '') + '">' + x[1] + '</button>').join('') + '</div></div>' +
-      '<div class="defile" style="margin-top:12px"><table class="lignes-ech"><thead><tr><th>Ressource commandée</th><th>Quantité</th><th>Prix l\'unité</th><th class="num">Total</th><th></th></tr></thead><tbody id="k-lignes">' + (k ? k.lignes.map(lc).join('') : lc(null)) + '</tbody></table></div>' +
-      '<button type="button" class="btn petit" id="k-plus" style="margin-top:8px">+ Une ligne</button>' + zone('k-n', 'Note (facultatif)', k && k.note) +
-      '<p class="total" id="k-total"></p><p class="aide">Le prix est fixé au contrat (prix du client par défaut). L\'argent entre dans le coffre à chaque livraison.</p>',
+    if (!cls.length) return toast('Ajoutez d\'abord un client ou un partenaire avec « + Client ».', true);
+    let lieu = k ? k.lieu : 'breche', type = k ? k.type : (lire('gc-typect') || 'vente');
+    const lc = (l) => '<tr data-livre="' + (l ? l.livre || 0 : 0) + '"><td><select class="k-r">' + optsRessources(l && l.ressource) + '</select></td><td style="width:100px"><input class="k-q" type="number" min="' + Math.max(1, l ? l.livre || 0 : 1) + '" step="1" placeholder="Qté" value="' + (l ? l.quantite : '') + '"></td><td style="width:120px"><input class="k-p" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Prix" value="' + (l ? l.prix : '') + '"' + (l ? '' : ' data-auto="1"') + '></td><td class="num k-t" style="width:115px"></td><td style="width:44px">' + (l && l.livre ? '<span class="meta" title="Déjà passé">' + l.livre + ' fait(s)</span>' : '<button type="button" class="btn petit k-x" aria-label="Retirer la ligne">✕</button>') + '</td></tr>';
+    const tableau = (sens, titre) => { const ls = k ? k.lignes.filter(l => l.sens === sens) : [];
+      return '<div class="k-cote" data-sens="' + sens + '"><h3 class="k-titre">' + titre + '</h3><div class="defile"><table class="lignes-ech"><thead><tr><th>Ressource</th><th>Quantité</th><th class="k-th-p">Prix l\'unité</th><th class="num">Total</th><th></th></tr></thead><tbody class="k-lignes">' + (ls.length ? ls.map(lc).join('') : lc(null)) + '</tbody></table></div>' +
+        '<button type="button" class="btn petit k-plus" style="margin-top:8px">+ Une ligne</button></div>'; };
+    fenetre({ titre: k ? 'Contrat ' + k.numero + ' — ' + TYPES_CT[k.type][0].toLowerCase() : 'Nouveau contrat', large: true, html:
+      (k ? '' : '<div class="champ"><span class="lib">Type de contrat</span><div class="lieux k-types" role="radiogroup">' + Object.keys(TYPES_CT).map(t => '<button type="button" role="radio" data-type="' + t + '" aria-checked="' + (t === type) + '" class="' + (t === type ? 'on' : '') + '">' + TYPES_CT[t][0] + '<small>' + TYPES_CT[t][1] + '</small></button>').join('') + '</div></div>') +
+      '<div class="rang">' + liste('k-cl', 'Client ou partenaire', [['', '— Choisir —']].concat(cls.map(c => [c.id, c.nom])), k ? k.client : client || '') + champ('k-e', 'À faire pour le (facultatif)', k ? k.echeance : '', 'type="date"') + '</div>' +
+      '<div class="champ k-lieu"><span class="lib">Livraison</span><div class="lieux k-lieux" role="radiogroup">' + [['breche', 'À la Brèche'], ['hors', 'Hors Brèche']].map(x => '<button type="button" role="radio" data-lieu="' + x[0] + '" aria-checked="' + (x[0] === lieu) + '" class="' + (x[0] === lieu ? 'on' : '') + '">' + x[1] + '</button>').join('') + '</div></div>' +
+      tableau('donne', 'Nous donnons') + tableau('recoit', 'Nous recevons') + zone('k-n', 'Note (facultatif)', k && k.note) +
+      '<p class="total" id="k-total"></p><p class="aide" id="k-aide"></p>',
       ouvert: () => {
-        const calc = () => { let t = 0; $('k-lignes').querySelectorAll('tr').forEach(tr => { const q = num(tr.querySelector('.k-q').value), p = num(tr.querySelector('.k-p').value); tr.querySelector('.k-t').textContent = q ? fmtS(q * p) : ''; t += q * p; }); $('k-total').innerHTML = esc(fmtS(t)) + '<small>valeur du contrat</small>'; };
-        const reprix = () => { const c = clientDe(val('k-cl')); $('k-lignes').querySelectorAll('tr').forEach(tr => { const r = res(tr.querySelector('.k-r').value), p = tr.querySelector('.k-p'); if (r && p.dataset.auto === '1') p.value = prixClient(c, r, lieu); }); calc(); };
-        document.querySelectorAll('.lieux button').forEach(b => b.onclick = () => { lieu = b.dataset.lieu; document.querySelectorAll('.lieux button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }); reprix(); });
+        const cotes = () => [...document.querySelectorAll('.k-cote')].filter(x => !x.hidden);
+        const somme = sens => { let t = 0; const cote = document.querySelector('.k-cote[data-sens="' + sens + '"]'); if (cote.hidden) return 0; cote.querySelectorAll('tbody tr').forEach(tr => { const q = num(tr.querySelector('.k-q').value), p = num(tr.querySelector('.k-p').value); tr.querySelector('.k-t').textContent = q ? fmtS(q * p) : ''; t += q * p; }); return t; };
+        const calc = () => { const d = somme('donne'), r = somme('recoit');
+          if (type === 'vente') $('k-total').innerHTML = esc(fmtS(d)) + '<small>valeur du contrat (encaissée à chaque livraison)</small>';
+          else if (type === 'achat') $('k-total').innerHTML = esc(fmtS(r)) + '<small>valeur du contrat (payée à chaque réception)</small>';
+          else { const e = r - d; $('k-total').innerHTML = (e ? '<span class="' + (e > 0 ? 'plus' : 'moins') + '">' + (e > 0 ? '+ ' : '− ') + esc(fmtS(Math.abs(e))) + '</span>' : 'Équilibré') + '<small>' + esc(fmtS(d)) + ' donnés contre ' + esc(fmtS(r)) + ' reçus' + (e ? (e > 0 ? ' : l\'échange est à notre avantage' : ' : l\'échange est à l\'avantage du partenaire') : '') + '</small>'; } };
+        const prixDefaut = (r, sens) => sens === 'recoit' ? r.prix_achat : prixClient(clientDe(val('k-cl')), r, lieu);
+        const reprix = () => { document.querySelectorAll('.k-cote').forEach(cote => cote.querySelectorAll('tbody tr').forEach(tr => { const r = res(tr.querySelector('.k-r').value), p = tr.querySelector('.k-p'); if (r && p.dataset.auto === '1') p.value = prixDefaut(r, cote.dataset.sens); })); calc(); };
+        const montrer = () => {
+          document.querySelector('.k-cote[data-sens="donne"]').hidden = type === 'achat';
+          document.querySelector('.k-cote[data-sens="recoit"]').hidden = type === 'vente';
+          document.querySelectorAll('.k-titre').forEach(h => { h.hidden = type !== 'echange'; });
+          document.querySelectorAll('.k-th-p').forEach(h => { h.textContent = type === 'echange' ? 'Valeur l\'unité' : 'Prix l\'unité'; });
+          document.querySelector('.k-lieu').hidden = type !== 'vente';
+          $('k-aide').textContent = type === 'vente' ? 'Le prix est fixé au contrat (prix du client par défaut). L\'argent entre dans le coffre à chaque livraison.'
+            : type === 'achat' ? 'Le prix est fixé au contrat (prix d\'achat par défaut). L\'argent sort du coffre à chaque réception.'
+            : 'Aucun argent ne bouge : les valeurs servent à voir si l\'échange est équilibré. Un complément en septimes peut être noté au moment de l\'échange.';
+          reprix(); };
+        document.querySelectorAll('.k-types button').forEach(b => b.onclick = () => { type = b.dataset.type; ecrire('gc-typect', type); document.querySelectorAll('.k-types button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }); montrer(); });
+        document.querySelectorAll('.k-lieux button').forEach(b => b.onclick = () => { lieu = b.dataset.lieu; document.querySelectorAll('.k-lieux button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }); reprix(); });
         $('k-cl').addEventListener('change', reprix);
-        $('k-lignes').addEventListener('input', e => { if (e.target.classList.contains('k-p')) e.target.dataset.auto = ''; calc(); });
-        $('k-lignes').addEventListener('change', e => { if (e.target.classList.contains('k-r')) { const p = e.target.closest('tr').querySelector('.k-p'); p.dataset.auto = '1'; reprix(); e.target.closest('tr').querySelector('.k-q').focus(); } });
-        $('k-lignes').addEventListener('click', e => { if (e.target.closest('.k-x')) { const tb = $('k-lignes'); if (tb.rows.length > 1) e.target.closest('tr').remove(); else tb.querySelectorAll('input, select').forEach(x => { x.value = ''; }); calc(); } });
-        $('k-plus').onclick = () => { $('k-lignes').insertAdjacentHTML('beforeend', lc(null)); $('k-lignes').lastElementChild.querySelector('select').focus(); };
-        calc();
+        document.querySelectorAll('.k-cote').forEach(cote => {
+          const tb = cote.querySelector('tbody');
+          tb.addEventListener('input', e => { if (e.target.classList.contains('k-p')) e.target.dataset.auto = ''; calc(); });
+          tb.addEventListener('change', e => { if (e.target.classList.contains('k-r')) { const tr = e.target.closest('tr'); tr.querySelector('.k-p').dataset.auto = '1'; reprix(); tr.querySelector('.k-q').focus(); } });
+          tb.addEventListener('click', e => { if (e.target.closest('.k-x')) { if (tb.rows.length > 1) e.target.closest('tr').remove(); else tb.querySelectorAll('input, select').forEach(x => { x.value = ''; }); calc(); } });
+          cote.querySelector('.k-plus').onclick = () => { tb.insertAdjacentHTML('beforeend', lc(null)); tb.lastElementChild.querySelector('select').focus(); };
+        });
+        montrer();
       },
       boutons: [{ t: 'Annuler' }, { t: k ? 'Enregistrer' : 'Créer le contrat', cls: 'plein', f: async () => {
-        const lignes = [...$('k-lignes').querySelectorAll('tr')].map(tr => ({ ressource: tr.querySelector('.k-r').value, quantite: tr.querySelector('.k-q').value, prix: tr.querySelector('.k-p').value.trim() })).filter(l => l.ressource && num(l.quantite) > 0);
-        maj(await api('enregistrerContrat', { id: k ? k.id : '', client: val('k-cl'), echeance: val('k-e'), lieu, lignes, note: val('k-n') }));
-        S.page = 'commerce'; history.replaceState(null, '', '#commerce'); dessiner(); toast(k ? 'Contrat enregistré.' : 'Contrat créé : l\'appli suit ce qui reste à livrer.'); } }] });
+        const lignes = [];
+        document.querySelectorAll('.k-cote').forEach(cote => { if (cote.hidden) return; cote.querySelectorAll('tbody tr').forEach(tr => { const l = { ressource: tr.querySelector('.k-r').value, sens: cote.dataset.sens, quantite: tr.querySelector('.k-q').value, prix: tr.querySelector('.k-p').value.trim() }; if (l.ressource && num(l.quantite) > 0) lignes.push(l); }); });
+        maj(await api('enregistrerContrat', { id: k ? k.id : '', type, client: val('k-cl'), echeance: val('k-e'), lieu, lignes, note: val('k-n') }));
+        S.page = 'commerce'; history.replaceState(null, '', '#commerce'); dessiner(); toast(k ? 'Contrat enregistré.' : 'Contrat créé : l\'appli suit ce qui reste à faire.'); } }] });
   }
   function ouvrirLivraison(id) {
     const k = S.d.contrats.find(x => x.id === id); if (!k) return;
-    const c = clientDe(k.client), ls = k.lignes.filter(l => resteL(l));
-    fenetre({ titre: 'Livrer le contrat ' + k.numero + ' — ' + (c ? c.nom : ''), large: true, html:
-      '<p class="aide">Ce que vous livrez maintenant sort du stock et le paiement (au prix du contrat) entre dans le coffre. Une livraison peut être partielle.</p>' +
-      '<div class="defile"><table class="lignes-ech"><thead><tr><th>Ressource</th><th class="num">Reste à livrer</th><th class="num">En stock</th><th style="width:130px">Livré maintenant</th><th class="num">Montant</th></tr></thead><tbody id="lv">' +
-      ls.map(l => { const r = res(l.ressource) || { nom: '?', stock: 0 }, q = Math.min(resteL(l), r.stock);
-        return '<tr data-r="' + esc(l.ressource) + '" data-p="' + l.prix + '"><td>' + esc(r.nom) + ' <span class="meta">' + esc(fmtS(l.prix)) + ' / pièce</span></td><td class="num"><b>' + fmtN(resteL(l)) + '</b></td><td class="num' + (r.stock < resteL(l) ? ' moins' : '') + '">' + fmtN(r.stock) + '</td><td><input class="lv-q" type="number" min="0" max="' + Math.min(resteL(l), r.stock) + '" step="1" value="' + q + '"></td><td class="num lv-t"></td></tr>'; }).join('') + '</tbody></table></div>' +
+    const c = clientDe(k.client), ls = k.lignes.filter(l => resteL(l)), ech = k.type === 'echange';
+    const titre = { vente: 'Livrer le contrat ', achat: 'Réceptionner le contrat ', echange: 'Échange du contrat ' }[k.type] + k.numero + ' — ' + (c ? c.nom : '');
+    const ligne = l => { const r = res(l.ressource) || { nom: '?', stock: 0 }, donne = l.sens === 'donne', max = donne ? Math.min(resteL(l), r.stock) : resteL(l);
+      return '<tr data-r="' + esc(l.ressource) + '" data-p="' + l.prix + '" data-s="' + l.sens + '"><td>' + (ech ? '<span class="sens-l ' + l.sens + '">' + (donne ? '→' : '←') + '</span> ' : '') + esc(r.nom) + ' <span class="meta">' + esc(fmtS(l.prix)) + ' / pièce</span></td><td class="num"><b>' + fmtN(resteL(l)) + '</b></td><td class="num' + (donne && r.stock < resteL(l) ? ' moins' : '') + '">' + fmtN(r.stock) + '</td><td><input class="lv-q" type="number" min="0" max="' + max + '" step="1" value="' + max + '"></td><td class="num lv-t"></td></tr>'; };
+    const entete = '<thead><tr><th>Ressource</th><th class="num">Reste</th><th class="num">En stock</th><th style="width:120px">Maintenant</th><th class="num">' + (ech ? 'Valeur' : 'Montant') + '</th></tr></thead>';
+    fenetre({ titre, large: true, html:
+      '<p class="aide">' + (k.type === 'vente' ? 'Ce que vous livrez sort du stock et le paiement (au prix du contrat) entre dans le coffre.' : k.type === 'achat' ? 'Ce que vous recevez entre dans le stock et le paiement (au prix du contrat) sort du coffre.' : 'Ce que vous donnez sort du stock, ce que vous recevez y entre. Aucun argent ne bouge, sauf le complément éventuel.') + ' Tout peut se faire en plusieurs fois.</p>' +
+      '<div class="defile"><table class="lignes-ech">' + entete + '<tbody id="lv">' +
+      (ech ? '<tr class="ct-sens"><td colspan="5">Nous donnons</td></tr>' + ls.filter(l => l.sens === 'donne').map(ligne).join('') + '<tr class="ct-sens"><td colspan="5">Nous recevons</td></tr>' + ls.filter(l => l.sens === 'recoit').map(ligne).join('') : ls.map(ligne).join('')) + '</tbody></table></div>' +
+      (ech ? '<div class="rang">' + champ('lv-c', 'Complément en septimes (facultatif)', '', 'type="number" min="0" step="0.01" inputmode="decimal" placeholder="0"') + liste('lv-cs', 'Ce complément est', [['entree', 'reçu par nous'], ['sortie', 'versé par nous']], 'entree') + '</div>' : '') +
       '<p class="total" id="lv-total"></p>',
       ouvert: () => {
-        const calc = () => { let t = 0; $('lv').querySelectorAll('tr').forEach(tr => { const v = num(tr.querySelector('.lv-q').value) * num(tr.dataset.p); tr.querySelector('.lv-t').textContent = v ? fmtS(v) : ''; t += v; }); $('lv-total').innerHTML = esc(fmtS(t)) + '<small>entrera dans le coffre</small>'; };
+        const calc = () => { let t = 0, d = 0, r = 0; $('lv').querySelectorAll('tr[data-r]').forEach(tr => { const v = num(tr.querySelector('.lv-q').value) * num(tr.dataset.p); tr.querySelector('.lv-t').textContent = v ? fmtS(v) : ''; t += v; if (tr.dataset.s === 'donne') d += v; else r += v; });
+          $('lv-total').innerHTML = ech ? esc(fmtS(d)) + ' donnés · ' + esc(fmtS(r)) + ' reçus<small>valeurs de ce qui passe maintenant</small>' : esc(fmtS(t)) + '<small>' + (k.type === 'vente' ? 'entrera dans le coffre' : 'sortira du coffre (reste ' + esc(fmtS(S.d.solde - t)) + ')') + '</small>'; };
         $('lv').addEventListener('input', calc); calc();
       },
-      boutons: [{ t: 'Annuler' }, { t: 'Livrer', cls: 'vert', f: async () => {
-        const lignes = [...$('lv').querySelectorAll('tr')].map(tr => ({ id: tr.dataset.r, quantite: tr.querySelector('.lv-q').value })).filter(l => num(l.quantite) > 0);
-        if (!lignes.length) throw new Error('Indiquez au moins une quantité livrée.');
-        const d = await api('echange', { sens: 'vente', lieu: k.lieu || 'breche', client: k.client, contrat: k.id, lignes }); maj(d);
-        const k2 = d.contrats.find(x => x.id === k.id); toast(k2 && k2.statut === 'livre' ? 'Contrat ' + k.numero + ' entièrement livré !' : 'Livraison enregistrée : stock, coffre et contrat à jour.'); } }] });
+      boutons: [{ t: 'Annuler' }, { t: k.type === 'vente' ? 'Livrer' : k.type === 'achat' ? 'Réceptionner' : 'Échanger', cls: 'vert', f: async () => {
+        const lignes = [...$('lv').querySelectorAll('tr[data-r]')].map(tr => ({ id: tr.dataset.r, quantite: tr.querySelector('.lv-q').value })).filter(l => num(l.quantite) > 0);
+        if (!lignes.length && !(ech && num(val('lv-c')))) throw new Error('Indiquez au moins une quantité.');
+        const d = ech ? await api('echangerContrat', { id: k.id, lignes, complement: val('lv-c'), sensComplement: val('lv-cs') })
+          : await api('echange', { sens: k.type, lieu: k.type === 'vente' ? k.lieu || 'breche' : '', client: k.client, contrat: k.id, lignes });
+        maj(d);
+        const k2 = d.contrats.find(x => x.id === k.id);
+        toast(k2 && k2.statut === 'livre' ? 'Contrat ' + k.numero + ' terminé !' : k.type === 'vente' ? 'Livraison enregistrée : stock, coffre et contrat à jour.' : k.type === 'achat' ? 'Réception enregistrée : stock, coffre et contrat à jour.' : 'Échange enregistré : stock et contrat à jour.'); } }] });
   }
   function ouvrirClore(id) {
     const k = S.d.contrats.find(x => x.id === id); if (!k) return;

@@ -296,3 +296,18 @@ th small { font-family: 'Cormorant Garamond', serif; letter-spacing: 0; font-sty
 #pdf-permis .sig .main { font-family: "Pinyon Script", cursive; font-style: normal; font-size: 52px; color: #2b2140; display: block; transform: rotate(-4deg); margin-bottom: -4px; }
 #pdf-permis .sig .trait { border-top: 1px solid rgba(58, 42, 20, .7); padding-top: 8px; font-size: 16px; line-height: 1.35; }
 #pdf-permis .sig .trait b { font-family: Cinzel, serif; font-style: normal; font-weight: 500; letter-spacing: .06em; display: block; }
+
+/* Contrats : types */
+.type-ct { display: inline-block; font-family: var(--titre); font-size: .66rem; letter-spacing: .08em; text-transform: uppercase; padding: 1px 8px; border-radius: 6px; vertical-align: 2px; color: #fff; background: var(--sylve); }
+.t-achat .type-ct { background: var(--ambre); }
+.t-echange .type-ct { background: #5b6f8a; }
+.ct-sens td { font-family: var(--titre); font-size: .72rem; letter-spacing: .08em; color: var(--or); padding-top: 8px !important; border-bottom: 1px solid var(--trait) !important; }
+.sens-l { display: inline-block; width: 1.3em; text-align: center; font-weight: 700; }
+.sens-l.donne { color: var(--ambre); }
+.sens-l.recoit { color: var(--sylve); }
+.k-types button { display: flex; flex-direction: column; align-items: center; line-height: 1.15; padding-top: 6px; padding-bottom: 6px; }
+.k-types button small { font-family: var(--texte, inherit); font-style: italic; font-size: .72rem; letter-spacing: 0; text-transform: none; opacity: .8; }
+.k-cote { margin-top: 12px; }
+.k-cote h3 { margin: 6px 0 4px !important; }
+.lieux.k-types { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 560px) { .lieux.k-types { grid-template-columns: 1fr; } }

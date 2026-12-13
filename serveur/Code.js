@@ -15,7 +15,7 @@ const TABLES = {
   Ressources: ['id', 'nom', 'categorie', 'prix_achat', 'prix_vente', 'stock', 'seuil', 'actif', 'note', 'prix_vente_hb', 'alias'],   // prix_vente : vente à la Brèche ; prix_vente_hb : vente hors Brèche ; alias : autres noms (JSON) pour les captures
   Mouvements: ['id', 'date', 'type', 'sens', 'montant', 'ressource', 'quantite', 'prix_unitaire', 'tiers', 'libelle', 'par', 'groupe', 'lieu', 'chasseur', 'client', 'contrat'],   // lieu d'une vente : breche / hors ; chasseur : id du chasseur à qui l'on rachète son gibier ; client / contrat : vente à un client régulier, livraison d'un contrat
   Clients:    ['id', 'nom', 'genre', 'contact', 'remise', 'prix', 'note', 'actif'],   // prix : prix spéciaux { id ressource : prix } (JSON) ; remise : % sur les autres ressources
-  Contrats:   ['id', 'numero', 'client', 'cree_le', 'echeance', 'lieu', 'statut', 'lignes', 'note', 'par'],   // statut : en_cours / livre / clos / annule ; lignes : [{ ressource, quantite, prix, livre }] (JSON)
+  Contrats:   ['id', 'numero', 'client', 'cree_le', 'echeance', 'lieu', 'statut', 'lignes', 'note', 'par', 'type'],   // type : vente / achat / echange ; statut : en_cours / livre / clos / annule ; lignes : [{ ressource, sens (donne / recoit), quantite, prix, livre }] (JSON)
   Parametres: ['cle', 'valeur']
 };
 const PARAMETRES_DEFAUT_ = { nom: 'Garde chasse', sous_titre: 'Registre du garde forestier', prix_permis: '500', coffre_depart: '0' };
@@ -49,7 +49,7 @@ function classeur_() { return SpreadsheetApp.getActiveSpreadsheet(); }
 /** Crée les onglets manquants (et les colonnes ajoutées depuis), puis les données de départ la première fois. */
 function preparer_() {
   const props = PropertiesService.getScriptProperties();
-  if (props.getProperty('PRET') === '6') return;
+  if (props.getProperty('PRET') === '7') return;
   const ss = classeur_();
   Object.keys(TABLES).forEach(n => {
     const f = ss.getSheetByName(n) || ss.insertSheet(n), cols = TABLES[n];
@@ -62,7 +62,7 @@ function preparer_() {
     if (!lire_('Comptes').length) ecrire_('Comptes', { nom: 'Enorial', role: 'Garde forestier', admin: '1', actif: '1', mdp_hash: '', mdp_sel: '' }, 'nom');
     if (!lire_('Ressources').length) RESSOURCES_DEPART_.forEach(r => ecrire_('Ressources', { id: uid_('r'), nom: r[0], categorie: r[1], prix_achat: '0', prix_vente: '0', stock: '0', seuil: '0', actif: '1', note: '' }));
   }
-  props.setProperty('PRET', '6');
+  props.setProperty('PRET', '7');
 }
 /** Lignes d'un onglet en objets ({ colonne: valeur }, _ligne = numéro de ligne). */
 function lire_(table) {
@@ -95,8 +95,10 @@ function uid_(p) { return p + Utilities.getUuid().replace(/-/g, '').slice(0, 10)
 function maintenant_() { return Utilities.formatDate(new Date(), 'Europe/Paris', 'yyyy-MM-dd HH:mm'); }
 function texte_(v, max) { return String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max || 200); }
 function normal_(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim(); }
+/** Arrondi au centième : les prix et montants acceptent deux décimales (ex. 2,50). */
+function arr2_(n) { return Math.round(n * 100) / 100; }
 function montant_(v, quoi) {
-  const n = Math.round(Number(String(v).replace(',', '.').replace(/\s/g, '')));
+  const n = arr2_(Number(String(v).replace(',', '.').replace(/\s/g, '')));
   if (!isFinite(n) || n < 0) throw new Error((quoi || 'Montant') + ' invalide.');
   if (n > 100000000) throw new Error((quoi || 'Montant') + ' trop élevé.');
   return n;
@@ -108,7 +110,7 @@ function entier_(v, min, max, quoi) {
 }
 function params_() { const p = Object.assign({}, PARAMETRES_DEFAUT_); lire_('Parametres').forEach(x => { p[x.cle] = x.valeur; }); return p; }
 function solde_() {
-  return (Number(params_().coffre_depart) || 0) + lire_('Mouvements').reduce((t, m) => t + (m.sens === 'entree' ? 1 : m.sens === 'sortie' ? -1 : 0) * (Number(m.montant) || 0), 0);
+  return arr2_((Number(params_().coffre_depart) || 0) + lire_('Mouvements').reduce((t, m) => t + (m.sens === 'entree' ? 1 : m.sens === 'sortie' ? -1 : 0) * (Number(m.montant) || 0), 0));
 }
 function mouvement_(qui, o) {
   const m = Object.assign({ id: uid_('m'), date: maintenant_(), type: '', sens: '', montant: '0', ressource: '', quantite: '', prix_unitaire: '', tiers: '', libelle: '', par: qui.nom, groupe: '' }, o);
@@ -182,6 +184,7 @@ const ACTIONS_ = {
   enregistrerClient: [0, (c, a) => enregistrerClient_(c, a)],
   enregistrerContrat: [0, (c, a) => enregistrerContrat_(c, a)],
   statutContrat: [0, (c, a) => statutContrat_(c, a)],
+  echangerContrat: [0, (c, a) => echangerContrat_(c, a)],
   // administration
   enregistrerCompte: [1, (c, a) => enregistrerCompte_(c, a)],
   parametres: [1, (c, a) => parametres_(c, a)]
@@ -204,7 +207,7 @@ function donnees_(c) {
     ressources: lire_('Ressources').map(r => Object.assign(sans_(r), { prix_achat: Number(r.prix_achat) || 0, prix_vente: Number(r.prix_vente) || 0, prix_vente_hb: Number(r.prix_vente_hb) || 0, stock: Number(r.stock) || 0, seuil: Number(r.seuil) || 0, alias: json_(r.alias, []) })),
     mouvements: lire_('Mouvements').map(m => Object.assign(sans_(m), { montant: Number(m.montant) || 0, quantite: m.quantite === '' ? '' : Number(m.quantite), prix_unitaire: m.prix_unitaire === '' ? '' : Number(m.prix_unitaire) })).reverse(),
     clients: lire_('Clients').map(x => Object.assign(sans_(x), { remise: Number(x.remise) || 0, prix: json_(x.prix, {}) })),
-    contrats: lire_('Contrats').map(x => Object.assign(sans_(x), { lignes: json_(x.lignes, []) })),
+    contrats: lire_('Contrats').map(x => { const type = typeContrat_(x); return Object.assign(sans_(x), { type, lignes: json_(x.lignes, []).map(l => Object.assign(l, { sens: sensLigne_(type, l) })) }); }),
     comptes: c.admin === '1' ? lire_('Comptes').map(x => Object.assign(sans_(x), { aMdp: !!x.mdp_hash })) : []
   };
 }
@@ -241,14 +244,14 @@ function annulerMouvement_(c, a) {
   groupe.forEach(x => {
     const r = x.ressource && res.find(y => y.id === x.ressource);
     if (r && x.quantite !== '') {
-      const q = Number(x.quantite) || 0, d = x.type === 'achat' ? -q : x.type === 'vente' ? q : x.type === 'inventaire' ? -q : 0;
+      const q = Number(x.quantite) || 0, d = x.type === 'achat' ? -q : x.type === 'vente' ? q : x.type === 'inventaire' || x.type === 'troc' ? -q : 0;
       r.stock = String(Math.max(0, (Number(r.stock) || 0) + d)); ecrire_('Ressources', r);
     }
   });
   const ct = groupe[0].contrat && lire_('Contrats').find(x => x.id === groupe[0].contrat);
   if (ct) {
     const lg = json_(ct.lignes, []);
-    groupe.forEach(x => { const l = lg.find(y => y.ressource === x.ressource); if (l) l.livre = Math.max(0, (Number(l.livre) || 0) - (Number(x.quantite) || 0)); });
+    groupe.forEach(x => { const l = x.ressource && lg.find(y => y.ressource === x.ressource); if (l) l.livre = Math.max(0, (Number(l.livre) || 0) - Math.abs(Number(x.quantite) || 0)); });
     ct.lignes = JSON.stringify(lg); if (ct.statut === 'livre') ct.statut = 'en_cours'; ecrire_('Contrats', ct);
   }
   groupe.sort((p, q) => q._ligne - p._ligne).forEach(x => supprimer_('Mouvements', x._ligne));
@@ -320,10 +323,10 @@ function echange_(c, a) {
   if (sens === 'vente' && !lieu) throw new Error('Indiquez où la vente a lieu : à la Brèche ou hors Brèche.');
   const lignes = (Array.isArray(a.lignes) ? a.lignes : []).filter(l => l && Number(l.quantite) > 0);
   if (!lignes.length) throw new Error('Ajoutez au moins une ressource avec une quantité.');
-  const cl = sens === 'vente' && a.client ? lire_('Clients').find(x => x.id === String(a.client)) : null;
-  if (sens === 'vente' && a.client && !cl) throw new Error('Client introuvable.');
-  const ct = sens === 'vente' && a.contrat ? lire_('Contrats').find(x => x.id === String(a.contrat)) : null;
-  if (sens === 'vente' && a.contrat && (!ct || ct.client !== (cl && cl.id))) throw new Error('Contrat introuvable.');
+  const cl = a.client ? lire_('Clients').find(x => x.id === String(a.client)) : null;
+  if (a.client && !cl) throw new Error('Client introuvable.');
+  const ct = a.contrat ? lire_('Contrats').find(x => x.id === String(a.contrat)) : null;
+  if (a.contrat && (!ct || ct.client !== (cl && cl.id) || typeContrat_(ct) !== sens)) throw new Error('Contrat introuvable.');
   if (ct && ct.statut !== 'en_cours') throw new Error('Ce contrat n\'est plus en cours.');
   const lgC = ct ? json_(ct.lignes, []) : null;
   const vus = {}, faits = [];
@@ -335,13 +338,13 @@ function echange_(c, a) {
     const q = entier_(l.quantite, 1, 10000000);
     const lc = lgC && lgC.find(x => x.ressource === r.id);
     if (lgC && !lc) throw new Error('« ' + r.nom + ' » ne fait pas partie du contrat.');
-    if (lc && q > (Number(lc.quantite) || 0) - (Number(lc.livre) || 0)) throw new Error('Il ne reste que ' + ((Number(lc.quantite) || 0) - (Number(lc.livre) || 0)) + ' « ' + r.nom + ' » à livrer sur ce contrat.');
+    if (lc && q > (Number(lc.quantite) || 0) - (Number(lc.livre) || 0)) throw new Error('Il ne reste que ' + ((Number(lc.quantite) || 0) - (Number(lc.livre) || 0)) + ' « ' + r.nom + ' » ' + (sens === 'achat' ? 'à recevoir' : 'à livrer') + ' sur ce contrat.');
     const pu = lc ? Number(lc.prix) || 0 : l.prix === '' || l.prix == null ? (sens === 'achat' ? Number(r.prix_achat) || 0 : prixClient_(cl, r, lieu)) : montant_(l.prix, 'Prix');
     if (lc) lc.livre = (Number(lc.livre) || 0) + q;
     if (sens === 'vente' && q > (Number(r.stock) || 0)) throw new Error('Stock insuffisant pour « ' + r.nom + ' » : ' + r.stock + ' en stock.');
     faits.push({ r, q, pu });
   });
-  const total = faits.reduce((t, f) => t + f.q * f.pu, 0);
+  const total = arr2_(faits.reduce((t, f) => t + f.q * f.pu, 0));
   if (sens === 'achat' && a.verifierCoffre && total > solde_()) throw new Error('Le coffre ne contient que ' + solde_() + ' septimes.');
   const ch = sens === 'achat' && a.chasseur ? lire_('Chasseurs').find(x => x.id === String(a.chasseur)) : null;
   if (a.chasseur && sens === 'achat' && !ch) throw new Error('Chasseur introuvable.');
@@ -349,7 +352,7 @@ function echange_(c, a) {
   if (ct) { ct.lignes = JSON.stringify(lgC); if (lgC.every(x => (Number(x.livre) || 0) >= (Number(x.quantite) || 0))) ct.statut = 'livre'; ecrire_('Contrats', ct); }
   faits.forEach(f => {
     f.r.stock = String((Number(f.r.stock) || 0) + (sens === 'achat' ? f.q : -f.q)); ecrire_('Ressources', f.r);
-    mouvement_(c, { type: sens, sens: sens === 'achat' ? 'sortie' : 'entree', montant: f.q * f.pu, ressource: f.r.id, quantite: f.q, prix_unitaire: f.pu, tiers, chasseur: ch ? ch.id : '', client: cl ? cl.id : '', contrat: ct ? ct.id : '', libelle: (sens === 'achat' ? (ch ? 'Gibier de ' + ch.nom : 'Achat') : ct ? 'Livraison du contrat ' + ct.numero : 'Vente ' + (lieu === 'hors' ? 'hors Brèche' : 'à la Brèche')) + ' — ' + f.r.nom + ' × ' + f.q, groupe, lieu });
+    mouvement_(c, { type: sens, sens: sens === 'achat' ? 'sortie' : 'entree', montant: arr2_(f.q * f.pu), ressource: f.r.id, quantite: f.q, prix_unitaire: f.pu, tiers, chasseur: ch ? ch.id : '', client: cl ? cl.id : '', contrat: ct ? ct.id : '', libelle: (sens === 'achat' ? (ch ? 'Gibier de ' + ch.nom : ct ? 'Réception du contrat ' + ct.numero : 'Achat') : ct ? 'Livraison du contrat ' + ct.numero : 'Vente ' + (lieu === 'hors' ? 'hors Brèche' : 'à la Brèche')) + ' — ' + f.r.nom + ' × ' + f.q, groupe, lieu });
   });
   return donnees_(c);
 }
@@ -361,7 +364,7 @@ function prixClient_(cl, r, lieu) {
   const sp = json_(cl.prix, {})[r.id];
   if (sp !== undefined && sp !== '' && sp !== null) return Number(sp) || 0;
   const rem = Number(cl.remise) || 0;
-  return rem ? Math.round(base * (1 - rem / 100)) : base;
+  return rem ? arr2_(base * (1 - rem / 100)) : base;
 }
 function enregistrerClient_(c, a) {
   const tous = lire_('Clients'), cl = a.id ? tous.find(x => x.id === String(a.id)) : { id: uid_('c') };
@@ -388,24 +391,62 @@ function enregistrerContrat_(c, a) {
   if (ct && ct.statut !== 'en_cours' && ct.statut !== 'livre') throw new Error('Ce contrat est clos.');
   const cl = lire_('Clients').find(x => x.id === String(a.client));
   if (!cl) throw new Error('Choisissez le client.');
+  const type = ct ? typeContrat_(ct) : ['vente', 'achat', 'echange'].indexOf(a.type) >= 0 ? a.type : 'vente';
+  if (ct && a.type && a.type !== type) throw new Error('Le type d\'un contrat ne se change pas.');
   const res = lire_('Ressources'), avant = ct ? json_(ct.lignes, []) : [], vus = {};
   const lignes = (Array.isArray(a.lignes) ? a.lignes : []).filter(l => l && l.ressource && Number(l.quantite) > 0).map(l => {
     const r = res.find(x => x.id === String(l.ressource));
     if (!r) throw new Error('Ressource introuvable.');
     if (vus[r.id]) throw new Error('« ' + r.nom + ' » apparaît deux fois.');
     vus[r.id] = 1;
-    const q = entier_(l.quantite, 1, 10000000), livre = Number((avant.find(x => x.ressource === r.id) || {}).livre) || 0;
-    if (q < livre) throw new Error('Déjà ' + livre + ' « ' + r.nom + ' » livrés : la quantité ne peut pas être plus petite.');
-    return { ressource: r.id, quantite: q, prix: l.prix === '' || l.prix == null ? prixClient_(cl, r, a.lieu === 'hors' ? 'hors' : 'breche') : montant_(l.prix, 'Prix'), livre };
+    const sensL = type === 'vente' ? 'donne' : type === 'achat' ? 'recoit' : l.sens === 'recoit' ? 'recoit' : 'donne';
+    const av = avant.find(x => x.ressource === r.id), livre = Number((av || {}).livre) || 0;
+    if (livre && sensLigne_(type, av) !== sensL) throw new Error('« ' + r.nom + ' » a déjà circulé : on ne peut plus changer son sens.');
+    const q = entier_(l.quantite, 1, 10000000);
+    if (q < livre) throw new Error('Déjà ' + livre + ' « ' + r.nom + ' » ' + (sensL === 'donne' ? 'livrés' : 'reçus') + ' : la quantité ne peut pas être plus petite.');
+    const defaut = sensL === 'recoit' ? Number(r.prix_achat) || 0 : prixClient_(cl, r, a.lieu === 'hors' ? 'hors' : 'breche');
+    return { ressource: r.id, sens: sensL, quantite: q, prix: l.prix === '' || l.prix == null ? defaut : montant_(l.prix, 'Prix'), livre };
   });
+  if (type === 'echange' && (!lignes.some(l => l.sens === 'donne') || !lignes.some(l => l.sens === 'recoit'))) throw new Error('Un échange a besoin d\'au moins une ressource donnée et une ressource reçue.');
   avant.forEach(x => { if ((Number(x.livre) || 0) > 0 && !vus[x.ressource]) throw new Error('Une ressource déjà livrée ne peut pas être retirée du contrat.'); });
   if (!lignes.length) throw new Error('Ajoutez au moins une ressource avec une quantité.');
   const ech = String(a.echeance || '');
   if (ech && !/^\d{4}-\d{2}-\d{2}$/.test(ech)) throw new Error('Échéance invalide.');
   const o = ct || { id: uid_('k'), numero: prochainContrat_(), cree_le: maintenant_().slice(0, 10), par: c.nom };
-  Object.assign(o, { client: cl.id, echeance: ech, lieu: a.lieu === 'hors' ? 'hors' : 'breche', lignes: JSON.stringify(lignes), note: texte_(a.note, 300),
+  Object.assign(o, { type, client: cl.id, echeance: ech, lieu: a.lieu === 'hors' ? 'hors' : 'breche', lignes: JSON.stringify(lignes), note: texte_(a.note, 300),
     statut: lignes.every(l => l.livre >= l.quantite) ? 'livre' : 'en_cours' });
   ecrire_('Contrats', o);
+  return donnees_(c);
+}
+function typeContrat_(ct) { return ct.type === 'achat' || ct.type === 'echange' ? ct.type : 'vente'; }
+function sensLigne_(type, l) { return type === 'vente' ? 'donne' : type === 'achat' ? 'recoit' : l && l.sens === 'recoit' ? 'recoit' : 'donne'; }
+/** Échange (troc) sur un contrat : on donne et on reçoit des ressources, sans argent, avec un complément éventuel. */
+function echangerContrat_(c, a) {
+  const ct = lire_('Contrats').find(x => x.id === String(a.id));
+  if (!ct || typeContrat_(ct) !== 'echange') throw new Error('Contrat d\'échange introuvable.');
+  if (ct.statut !== 'en_cours') throw new Error('Ce contrat n\'est plus en cours.');
+  const cl = lire_('Clients').find(x => x.id === ct.client), res = lire_('Ressources'), lg = json_(ct.lignes, []), faits = [];
+  (Array.isArray(a.lignes) ? a.lignes : []).filter(l => l && Number(l.quantite) > 0).forEach(l => {
+    const lc = lg.find(x => x.ressource === String(l.id)), r = lc && res.find(x => x.id === lc.ressource);
+    if (!lc || !r) throw new Error('Ressource hors du contrat.');
+    const q = entier_(l.quantite, 1, 10000000), reste = (Number(lc.quantite) || 0) - (Number(lc.livre) || 0), sensL = sensLigne_('echange', lc);
+    if (q > reste) throw new Error('Il ne reste que ' + reste + ' « ' + r.nom + ' » ' + (sensL === 'donne' ? 'à donner' : 'à recevoir') + '.');
+    if (sensL === 'donne' && q > (Number(r.stock) || 0)) throw new Error('Stock insuffisant pour « ' + r.nom + ' » : ' + r.stock + ' en stock.');
+    lc.livre = (Number(lc.livre) || 0) + q; faits.push({ r, q, sensL });
+  });
+  const comp = a.complement ? montant_(a.complement, 'Complément') : 0, sensC = a.sensComplement === 'sortie' ? 'sortie' : 'entree';
+  if (!faits.length && !comp) throw new Error('Indiquez au moins une quantité échangée.');
+  if (comp && sensC === 'sortie' && comp > solde_()) throw new Error('Le coffre ne contient que ' + solde_() + ' septimes.');
+  const groupe = uid_('g'), tiers = cl ? cl.nom : '';
+  faits.forEach(f => {
+    f.r.stock = String((Number(f.r.stock) || 0) + (f.sensL === 'recoit' ? f.q : -f.q)); ecrire_('Ressources', f.r);
+    mouvement_(c, { type: 'troc', sens: '', montant: 0, ressource: f.r.id, quantite: f.sensL === 'recoit' ? f.q : -f.q, tiers, client: ct.client, contrat: ct.id, groupe,
+      libelle: 'Échange du contrat ' + ct.numero + ' — ' + (f.sensL === 'recoit' ? 'reçu' : 'donné') + ' : ' + f.r.nom + ' × ' + f.q });
+  });
+  if (comp) mouvement_(c, { type: 'troc', sens: sensC, montant: comp, tiers, client: ct.client, contrat: ct.id, groupe, libelle: 'Échange du contrat ' + ct.numero + ' — complément ' + (sensC === 'entree' ? 'reçu' : 'versé') });
+  ct.lignes = JSON.stringify(lg);
+  if (lg.every(x => (Number(x.livre) || 0) >= (Number(x.quantite) || 0))) ct.statut = 'livre';
+  ecrire_('Contrats', ct);
   return donnees_(c);
 }
 /** Clore un contrat (le reste ne sera pas livré), l'annuler s'il n'a rien livré, ou le rouvrir. */
