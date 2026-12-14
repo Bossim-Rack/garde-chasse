@@ -404,25 +404,38 @@ function enregistrerContrat_(c, a) {
   if (!cl) throw new Error('Choisissez le client.');
   const type = ct ? typeContrat_(ct) : ['vente', 'achat', 'echange'].indexOf(a.type) >= 0 ? a.type : 'vente';
   if (ct && a.type && a.type !== type) throw new Error('Le type d\'un contrat ne se change pas.');
-  const res = lire_('Ressources'), avant = ct ? json_(ct.lignes, []) : [], vus = {};
-  const lignes = (Array.isArray(a.lignes) ? a.lignes : []).filter(l => l && l.ressource && Number(l.quantite) > 0).map(l => {
-    const r = res.find(x => x.id === String(l.ressource));
+  const res = lire_('Ressources'), avant = ct ? json_(ct.lignes, []) : [], vus = {}, nouveaux = [];
+  const lignes = (Array.isArray(a.lignes) ? a.lignes : []).filter(l => l && (l.ressource || l.nom) && Number(l.quantite) > 0).map(l => {
+    const sensL = type === 'vente' ? 'donne' : type === 'achat' ? 'recoit' : l.sens === 'recoit' ? 'recoit' : 'donne';
+    let r = l.ressource ? res.find(x => x.id === String(l.ressource)) : null;
+    if (!r && !l.ressource && l.nom) {
+      // produit tapé à la main : produit existant (nom ou autre nom), sinon créé s'il est à recevoir
+      const nom = texte_(l.nom, 60), n = normal_(nom);
+      r = res.find(x => normal_(x.nom) === n) || res.find(x => json_(x.alias, []).some(y => normal_(y) === n));
+      if (!r) {
+        if (sensL !== 'recoit') throw new Error('« ' + nom + ' » n\'existe pas dans les ressources.');
+        r = { id: uid_('r'), nom, categorie: texte_(l.categorie, 40) || 'Divers', prix_achat: '0', prix_vente: '0', prix_vente_hb: '0', stock: '0', seuil: '0', actif: '1', note: '', alias: '' };
+        res.push(r); nouveaux.push(r);
+      }
+    }
     if (!r) throw new Error('Ressource introuvable.');
     if (vus[r.id]) throw new Error('« ' + r.nom + ' » apparaît deux fois.');
     vus[r.id] = 1;
-    const sensL = type === 'vente' ? 'donne' : type === 'achat' ? 'recoit' : l.sens === 'recoit' ? 'recoit' : 'donne';
     const av = avant.find(x => x.ressource === r.id), livre = Number((av || {}).livre) || 0;
     if (livre && sensLigne_(type, av) !== sensL) throw new Error('« ' + r.nom + ' » a déjà circulé : on ne peut plus changer son sens.');
     const q = entier_(l.quantite, 1, 10000000);
     if (q < livre) throw new Error('Déjà ' + livre + ' « ' + r.nom + ' » ' + (sensL === 'donne' ? 'livrés' : 'reçus') + ' : la quantité ne peut pas être plus petite.');
     const defaut = sensL === 'recoit' ? Number(r.prix_achat) || 0 : prixClient_(cl, r, a.lieu === 'hors' ? 'hors' : 'breche');
-    return { ressource: r.id, sens: sensL, quantite: q, prix: l.prix === '' || l.prix == null ? defaut : montant_(l.prix, 'Prix'), livre };
+    const prix = l.prix === '' || l.prix == null ? defaut : montant_(l.prix, 'Prix');
+    if (nouveaux.indexOf(r) >= 0) r.prix_achat = String(prix);
+    return { ressource: r.id, sens: sensL, quantite: q, prix, livre };
   });
   if (type === 'echange' && (!lignes.some(l => l.sens === 'donne') || !lignes.some(l => l.sens === 'recoit'))) throw new Error('Un échange a besoin d\'au moins une ressource donnée et une ressource reçue.');
   avant.forEach(x => { if ((Number(x.livre) || 0) > 0 && !vus[x.ressource]) throw new Error('Une ressource déjà livrée ne peut pas être retirée du contrat.'); });
   if (!lignes.length) throw new Error('Ajoutez au moins une ressource avec une quantité.');
   const ech = String(a.echeance || '');
   if (ech && !/^\d{4}-\d{2}-\d{2}$/.test(ech)) throw new Error('Échéance invalide.');
+  nouveaux.forEach(r => ecrire_('Ressources', r));
   const o = ct || { id: uid_('k'), numero: prochainContrat_(), cree_le: maintenant_().slice(0, 10), par: c.nom };
   Object.assign(o, { type, client: cl.id, echeance: ech, lieu: a.lieu === 'hors' ? 'hors' : 'breche', lignes: JSON.stringify(lignes), note: texte_(a.note, 300),
     statut: lignes.every(l => l.livre >= l.quantite) ? 'livre' : 'en_cours' });

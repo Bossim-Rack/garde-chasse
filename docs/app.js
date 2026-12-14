@@ -399,6 +399,8 @@
     return rs.find(r => normal(r.nom).replace(/\s+/g, ' ') === n) || rs.find(r => (r.alias || []).some(a => normal(a).replace(/\s+/g, ' ') === n)) || null;
   }
   const resLigne = tr => resParNom(tr.querySelector('.e-r').value);
+  /** Ressource d'une ligne de contrat : celle tapée, ou celle déjà enregistrée (même retirée depuis) si le nom n'a pas changé. */
+  const resK = tr => { const v = tr.querySelector('.k-r').value, r = resParNom(v); if (r) return r; const x = res(tr.dataset.id); return x && normal(x.nom) === normal(v.trim()) ? x : null; };
   /** Produits qui correspondent à ce qui est tapé : chaque mot doit apparaître (nom ou autre nom), le début du nom d'abord. */
   function chercherProduits(txt) {
     const q = normal(txt.trim()).replace(/\s+/g, ' '), mots = q.split(' ').filter(Boolean);
@@ -587,7 +589,7 @@
     const k = id ? S.d.contrats.find(x => x.id === id) : null, cls = clientsActifs();
     if (!cls.length) return toast('Ajoutez d\'abord un client ou un partenaire avec « + Client ».', true);
     let lieu = k ? k.lieu : 'breche', type = k ? k.type : (lire('gc-typect') || 'vente');
-    const lc = (l) => '<tr data-livre="' + (l ? l.livre || 0 : 0) + '"><td><select class="k-r">' + optsRessources(l && l.ressource) + '</select></td><td style="width:100px"><input class="k-q" type="number" min="' + Math.max(1, l ? l.livre || 0 : 1) + '" step="1" placeholder="Qté" value="' + (l ? l.quantite : '') + '"></td><td style="width:120px"><input class="k-p" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Prix" value="' + (l ? l.prix : '') + '"' + (l ? '' : ' data-auto="1"') + '></td><td class="num k-t" style="width:115px"></td><td style="width:44px">' + (l && l.livre ? '<span class="meta" title="Déjà passé">' + l.livre + ' fait(s)</span>' : '<button type="button" class="btn petit k-x" aria-label="Retirer la ligne">✕</button>') + '</td></tr>';
+    const lc = (l) => '<tr data-livre="' + (l ? l.livre || 0 : 0) + '" data-id="' + esc(l ? l.ressource : '') + '"><td><input class="k-r" autocomplete="off" maxlength="60" placeholder="Tapez un produit…" role="combobox" aria-autocomplete="list" aria-expanded="false" value="' + esc(l && res(l.ressource) ? res(l.ressource).nom : '') + '"' + (l && l.livre ? ' readonly title="Déjà passé en partie : la ressource ne se change plus"' : '') + '><div class="e-info" hidden></div></td><td style="width:100px"><input class="k-q" type="number" min="' + Math.max(1, l ? l.livre || 0 : 1) + '" step="1" placeholder="Qté" value="' + (l ? l.quantite : '') + '"></td><td style="width:120px"><input class="k-p" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Prix" value="' + (l ? l.prix : '') + '"' + (l ? '' : ' data-auto="1"') + '></td><td class="num k-t" style="width:115px"></td><td style="width:44px">' + (l && l.livre ? '<span class="meta" title="Déjà passé">' + l.livre + ' fait(s)</span>' : '<button type="button" class="btn petit k-x" aria-label="Retirer la ligne">✕</button>') + '</td></tr>';
     const tableau = (sens, titre) => { const ls = k ? k.lignes.filter(l => l.sens === sens) : [];
       return '<div class="k-cote" data-sens="' + sens + '"><h3 class="k-titre">' + titre + '</h3><div class="defile"><table class="lignes-ech"><thead><tr><th>Ressource</th><th>Quantité</th><th class="k-th-p">Prix l\'unité</th><th class="num">Total</th><th></th></tr></thead><tbody class="k-lignes">' + (ls.length ? ls.map(lc).join('') : lc(null)) + '</tbody></table></div>' +
         '<button type="button" class="btn petit k-plus" style="margin-top:8px">+ Une ligne</button></div>'; };
@@ -605,7 +607,14 @@
           else if (type === 'achat') $('k-total').innerHTML = esc(fmtS(r)) + '<small>valeur du contrat (payée à chaque réception)</small>';
           else { const e = r - d; $('k-total').innerHTML = (e ? '<span class="' + (e > 0 ? 'plus' : 'moins') + '">' + (e > 0 ? '+ ' : '− ') + esc(fmtS(Math.abs(e))) + '</span>' : 'Équilibré') + '<small>' + esc(fmtS(d)) + ' donnés contre ' + esc(fmtS(r)) + ' reçus' + (e ? (e > 0 ? ' : l\'échange est à notre avantage' : ' : l\'échange est à l\'avantage du partenaire') : '') + '</small>'; } };
         const prixDefaut = (r, sens) => sens === 'recoit' ? r.prix_achat : prixClient(clientDe(val('k-cl')), r, lieu);
-        const reprix = () => { document.querySelectorAll('.k-cote').forEach(cote => cote.querySelectorAll('tbody tr').forEach(tr => { const r = res(tr.querySelector('.k-r').value), p = tr.querySelector('.k-p'); if (r && p.dataset.auto === '1') p.value = prixDefaut(r, cote.dataset.sens); })); calc(); };
+        const reprix = () => { document.querySelectorAll('.k-cote').forEach(cote => cote.querySelectorAll('tbody tr').forEach(tr => { const r = resK(tr), p = tr.querySelector('.k-p'); if (r && p.dataset.auto === '1') p.value = prixDefaut(r, cote.dataset.sens); })); calc(); };
+        const cats = [...new Set(['Peaux', 'Viandes', 'Trophées', 'Matériel', 'Divers'].concat(S.d.ressources.map(r => r.categorie).filter(Boolean)))].sort((a, b) => a.localeCompare(b, 'fr'));
+        const majK = (tr, sensL, choisi) => { const inp = tr.querySelector('.k-r'), txt = inp.value.trim(), r = resK(tr), info = tr.querySelector('.e-info'), p = tr.querySelector('.k-p');
+          if (r) { info.hidden = false; info.className = 'e-info ok'; info.textContent = (r.categorie || 'Divers') + ' · ' + fmtN(r.stock) + ' en stock'; if (choisi) inp.value = r.nom;
+            if (tr.dataset.id !== r.id) { tr.dataset.id = r.id; if (p.dataset.auto === '1' || !p.value) { p.value = prixDefaut(r, sensL); p.dataset.auto = '1'; } if (choisi) tr.querySelector('.k-q').focus(); } }
+          else { tr.dataset.id = ''; if (p.dataset.auto === '1') p.value = ''; info.hidden = !txt;
+            if (sensL === 'recoit') { const cat = info.querySelector('.e-cat'), v = cat ? cat.value : (lire('gc-cat') || 'Divers'); info.className = 'e-info neuf'; info.innerHTML = '✨ Nouveau produit, créé dans <select class="e-cat">' + cats.map(c => '<option' + (c === v ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select>'; }
+            else { info.className = 'e-info ko'; info.textContent = 'Produit inconnu : choisissez un produit existant.'; } } };
         const montrer = () => {
           document.querySelector('.k-cote[data-sens="donne"]').hidden = type === 'achat';
           document.querySelector('.k-cote[data-sens="recoit"]').hidden = type === 'vente';
@@ -622,15 +631,24 @@
         document.querySelectorAll('.k-cote').forEach(cote => {
           const tb = cote.querySelector('tbody');
           tb.addEventListener('input', e => { if (e.target.classList.contains('k-p')) e.target.dataset.auto = ''; calc(); });
-          tb.addEventListener('change', e => { if (e.target.classList.contains('k-r')) { const tr = e.target.closest('tr'); tr.querySelector('.k-p').dataset.auto = '1'; reprix(); tr.querySelector('.k-q').focus(); } });
-          tb.addEventListener('click', e => { if (e.target.closest('.k-x')) { if (tb.rows.length > 1) e.target.closest('tr').remove(); else tb.querySelectorAll('input, select').forEach(x => { x.value = ''; }); calc(); } });
-          cote.querySelector('.k-plus').onclick = () => { tb.insertAdjacentHTML('beforeend', lc(null)); tb.lastElementChild.querySelector('select').focus(); };
+          const sensC = cote.dataset.sens;
+          const ouvrirC = inp => comboProduit(inp, { creer: sensC === 'recoit', vente: sensC === 'donne', choisir: i => { majK(i.closest('tr'), sensC, true); calc(); } });
+          ['focusin', 'click', 'input'].forEach(ev => tb.addEventListener(ev, e => { if (e.target.classList.contains('k-r') && !e.target.readOnly && !(COMBO && COMBO.inp === e.target)) ouvrirC(e.target); }));
+          tb.addEventListener('input', e => { if (e.target.classList.contains('k-r')) majK(e.target.closest('tr'), sensC, false); });
+          tb.addEventListener('change', e => { if (e.target.classList.contains('k-r')) majK(e.target.closest('tr'), sensC, true); if (e.target.classList.contains('e-cat')) ecrire('gc-cat', e.target.value); calc(); });
+          tb.addEventListener('click', e => { if (e.target.closest('.k-x')) { if (tb.rows.length > 1) e.target.closest('tr').remove(); else tb.querySelectorAll('input, select').forEach(x => { x.value = ''; }); tb.querySelectorAll('tr').forEach(tr => { tr.dataset.id = ''; tr.querySelector('.e-info').hidden = true; }); calc(); } });
+          cote.querySelector('.k-plus').onclick = () => { tb.insertAdjacentHTML('beforeend', lc(null)); tb.lastElementChild.querySelector('.k-r').focus(); };
         });
+        document.querySelectorAll('.k-cote').forEach(cote => cote.querySelectorAll('tbody tr').forEach(tr => { if (tr.querySelector('.k-r').value) majK(tr, cote.dataset.sens, false); }));
         montrer();
       },
       boutons: [{ t: 'Annuler' }, { t: k ? 'Enregistrer' : 'Créer le contrat', cls: 'plein', f: async () => {
         const lignes = [];
-        document.querySelectorAll('.k-cote').forEach(cote => { if (cote.hidden) return; cote.querySelectorAll('tbody tr').forEach(tr => { const l = { ressource: tr.querySelector('.k-r').value, sens: cote.dataset.sens, quantite: tr.querySelector('.k-q').value, prix: tr.querySelector('.k-p').value.trim() }; if (l.ressource && num(l.quantite) > 0) lignes.push(l); }); });
+        document.querySelectorAll('.k-cote').forEach(cote => { if (cote.hidden) return; cote.querySelectorAll('tbody tr').forEach(tr => { const txt = tr.querySelector('.k-r').value.trim(), r = resK(tr), q = tr.querySelector('.k-q').value, p = tr.querySelector('.k-p').value.trim();
+          if (!txt || !(num(q) > 0)) return;
+          if (r) return lignes.push({ ressource: r.id, sens: cote.dataset.sens, quantite: q, prix: p });
+          if (cote.dataset.sens !== 'recoit') throw new Error('« ' + txt + ' » n\'existe pas dans les ressources.');
+          lignes.push({ nom: txt, categorie: (tr.querySelector('.e-cat') || {}).value || 'Divers', sens: 'recoit', quantite: q, prix: p }); }); });
         maj(await api('enregistrerContrat', { id: k ? k.id : '', type, client: val('k-cl'), echeance: val('k-e'), lieu, lignes, note: val('k-n') }));
         S.page = 'commerce'; history.replaceState(null, '', '#commerce'); dessiner(); toast(k ? 'Contrat enregistré.' : 'Contrat créé : l\'appli suit ce qui reste à faire.'); } }] });
   }
