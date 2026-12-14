@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vérifier un chasseur</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@400;700&family=Cinzel:wght@500;700&family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500;1,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="connexion verif">
+  <div class="cx-carte">
+    <svg class="cx-embleme" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="#0f2a24" stroke="#d4b25a" stroke-width="1.5"/><circle cx="32" cy="32" r="25" fill="none" stroke="#d4b25a" stroke-width=".6" stroke-dasharray="1 3"/><path d="M32 12 C44 22 44 38 32 52 C20 38 20 22 32 12 Z" fill="#7fb08a"/><path d="M32 14 V50 M32 24 L26 20 M32 31 L24 26 M32 38 L25 34 M32 24 L38 20 M32 31 L40 26 M32 38 L39 34" stroke="#0f2a24" stroke-width="1.4" fill="none" stroke-linecap="round"/><path d="M46 14 A10 10 0 1 0 50 26 A8 8 0 1 1 46 14 Z" fill="#e9dcae"/></svg>
+    <h1>Vérifier un chasseur</h1>
+    <p class="cx-sous" id="vf-sous">Registre des permis de chasse de la Brèche</p>
+    <form id="vf-form" role="search" onsubmit="return false">
+      <label for="vf-q">Nom ou numéro de permis</label>
+      <input id="vf-q" type="search" autocomplete="off" placeholder="Ex. : Enorial, ou P-0001" autofocus>
+    </form>
+    <div id="vf-res" aria-live="polite"><p class="aide">Tapez au moins 3 lettres du nom, ou le numéro inscrit sur le permis.</p></div>
+  </div>
+</main>
+<script src="config.js"></script>
+<script src="serveur.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var date = function (s) { var p = String(s || '').split('-'); return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : s; };
+  var ETATS = {
+    valide: ['ok', '✔', 'Chasseur sous permis', 'Permis valable à vie'],
+    essai: ['essai', '✔', 'Chasseur à l\'essai', function (r) { return 'Permis valable jusqu\'au ' + date(r.fin_essai) + ', le temps de payer le reste'; }],
+    expire: ['non', '✖', 'Permis non valide', 'La semaine d\'essai est terminée et le permis n\'est pas payé en entier'],
+    retire: ['non', '✖', 'Permis retiré', 'Cette personne n\'a plus le droit de chasser']
+  };
+  var tour = 0, minuterie = null;
+  function afficher(q, d) {
+    if (d.nom) document.title = 'Vérifier un chasseur — ' + d.nom;
+    if (!d.resultats.length) {
+      $('vf-res').innerHTML = '<div class="vf-vide"><b>Personne de ce nom dans le registre</b><span>« ' + esc(q) + ' » n\'a pas de permis de chasse. Vérifiez l\'orthographe ou demandez le numéro de permis.</span></div>';
+      return;
+    }
+    $('vf-res').innerHTML = d.resultats.map(function (r) {
+      var e = ETATS[r.etat] || ETATS.valide, detail = typeof e[3] === 'function' ? e[3](r) : e[3];
+      return '<article class="vf-carte ' + e[0] + '"><div class="vf-etat"><span aria-hidden="true">' + e[1] + '</span>' + esc(e[2]) + '</div>' +
+        '<h2>' + esc(r.nom) + '</h2><p class="vf-meta">' + (r.race ? esc(r.race) + ' · ' : '') + 'permis <b>' + esc(r.permis) + '</b> · délivré le ' + esc(date(r.delivre_le)) + '</p>' +
+        '<p class="vf-detail">' + esc(detail) + '</p></article>';
+    }).join('');
+  }
+  function chercher() {
+    var q = $('vf-q').value.trim(), n = ++tour;
+    var parNumero = /^p?\s*-?\s*\d+$/i.test(q);
+    if (!parNumero && q.replace(/\s/g, '').length < 3) { $('vf-res').innerHTML = '<p class="aide">Tapez au moins 3 lettres du nom, ou le numéro inscrit sur le permis.</p>'; return; }
+    $('vf-res').classList.add('charge');
+    window.appelServeur('verifierChasseur', [q]).then(function (d) { if (n === tour) afficher(q, d); }, function (err) {
+      if (n === tour) $('vf-res').innerHTML = '<p class="erreur">' + esc(err.message) + '</p>';
+    }).then(function () { if (n === tour) $('vf-res').classList.remove('charge'); });
+  }
+  $('vf-q').addEventListener('input', function () { clearTimeout(minuterie); minuterie = setTimeout(chercher, 220); });
+  var depart = new URLSearchParams(location.search).get('q');
+  if (depart) { $('vf-q').value = depart; chercher(); }
+})();
+</script>
+</body>
+</html>

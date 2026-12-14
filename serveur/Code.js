@@ -11,8 +11,8 @@
 // ---------- Structure de la base ----------
 const TABLES = {
   Comptes:    ['nom', 'role', 'admin', 'actif', 'mdp_hash', 'mdp_sel'],
-  Chasseurs:  ['id', 'nom', 'race', 'permis', 'delivre_le', 'prix', 'delivre_par', 'statut', 'motif', 'note', 'mouvement'],
-  Ressources: ['id', 'nom', 'categorie', 'prix_achat', 'prix_vente', 'stock', 'seuil', 'actif', 'note', 'prix_vente_hb', 'alias'],   // prix_vente : vente à la Brèche ; prix_vente_hb : vente hors Brèche ; alias : autres noms (JSON) pour les captures
+  Chasseurs:  ['id', 'nom', 'race', 'permis', 'delivre_le', 'prix', 'delivre_par', 'statut', 'motif', 'note', 'mouvement', 'paye', 'fin_essai'],   // statut : valide / essai / retire ; paye : déjà versé (vide = tout le prix) ; fin_essai : date limite pour payer le reste
+  Ressources: ['id', 'nom', 'categorie', 'prix_achat', 'prix_vente', 'stock', 'seuil', 'actif', 'note', 'prix_vente_hb', 'alias', 'stock_max'],   // seuil : stock minimum (à racheter en dessous) ; stock_max : à ne pas dépasser (0 = pas de limite) ; prix_vente : vente à la Brèche ; prix_vente_hb : vente hors Brèche ; alias : autres noms (JSON) pour les captures
   Mouvements: ['id', 'date', 'type', 'sens', 'montant', 'ressource', 'quantite', 'prix_unitaire', 'tiers', 'libelle', 'par', 'groupe', 'lieu', 'chasseur', 'client', 'contrat'],   // lieu d'une vente : breche / hors ; chasseur : id du chasseur à qui l'on rachète son gibier ; client / contrat : vente à un client régulier, livraison d'un contrat
   Clients:    ['id', 'nom', 'genre', 'contact', 'remise', 'prix', 'note', 'actif', 'localite'],   // prix : prix spéciaux { id ressource : prix } (JSON) ; remise : % sur les autres ressources
   Contrats:   ['id', 'numero', 'client', 'cree_le', 'echeance', 'lieu', 'statut', 'lignes', 'note', 'par', 'type'],   // type : vente / achat / echange ; statut : en_cours / livre / clos / annule ; lignes : [{ ressource, sens (donne / recoit), quantite, prix, livre }] (JSON)
@@ -25,10 +25,12 @@ const RESSOURCES_DEPART_ = [
   ['Bois de cerf', 'Trophées'], ['Griffes d\'ours', 'Trophées'], ['Dents de sabre-chat', 'Trophées'], ['Croc de loup', 'Trophées'],
   ['Flèche de fer', 'Matériel'], ['Arc long', 'Matériel'], ['Piège à mâchoires', 'Matériel'], ['Sel', 'Matériel']
 ];
+const RACES_ = ['Nordique', 'Impérial', 'Bréton', 'Rougegarde', 'Altmer', 'Bosmer', 'Dunmer', 'Orque', 'Khajiit', 'Argonien'];
+const DUREE_ESSAI_ = 7;   // jours d'essai quand le chasseur ne paie que la moitié du permis
 const DUREE_SESSION_ = 21600;   // 6 h, prolongée à chaque action
 
 // ---------- Point d'entrée ----------
-const PUBLIQUES_ = { etatConnexion: 1, connexion: 1, deconnexion: 1, appel: 1 };
+const PUBLIQUES_ = { etatConnexion: 1, connexion: 1, deconnexion: 1, appel: 1, verifierChasseur: 1 };
 function doPost(e) {
   let reponse;
   try {
@@ -36,7 +38,7 @@ function doPost(e) {
     const q = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     if (!PUBLIQUES_[q.fn]) throw new Error('Fonction inconnue : ' + q.fn);
     const args = Array.isArray(q.args) ? q.args : [];
-    const data = q.fn === 'etatConnexion' ? etatConnexion() : q.fn === 'connexion' ? connexion(args[0], args[1]) : q.fn === 'deconnexion' ? deconnexion(args[0]) : appel(args[0], args[1], args[2]);
+    const data = q.fn === 'etatConnexion' ? etatConnexion() : q.fn === 'connexion' ? connexion(args[0], args[1]) : q.fn === 'deconnexion' ? deconnexion(args[0]) : q.fn === 'verifierChasseur' ? verifierChasseur(args[0]) : appel(args[0], args[1], args[2]);
     reponse = { ok: true, data };
   } catch (err) {
     reponse = { ok: false, erreur: String(err && err.message || err) };
@@ -49,7 +51,7 @@ function classeur_() { return SpreadsheetApp.getActiveSpreadsheet(); }
 /** Crée les onglets manquants (et les colonnes ajoutées depuis), puis les données de départ la première fois. */
 function preparer_() {
   const props = PropertiesService.getScriptProperties();
-  if (props.getProperty('PRET') === '8') return;
+  if (props.getProperty('PRET') === '10') return;
   const ss = classeur_();
   Object.keys(TABLES).forEach(n => {
     const f = ss.getSheetByName(n) || ss.insertSheet(n), cols = TABLES[n];
@@ -62,7 +64,7 @@ function preparer_() {
     if (!lire_('Comptes').length) ecrire_('Comptes', { nom: 'Enorial', role: 'Garde forestier', admin: '1', actif: '1', mdp_hash: '', mdp_sel: '' }, 'nom');
     if (!lire_('Ressources').length) RESSOURCES_DEPART_.forEach(r => ecrire_('Ressources', { id: uid_('r'), nom: r[0], categorie: r[1], prix_achat: '0', prix_vente: '0', stock: '0', seuil: '0', actif: '1', note: '' }));
   }
-  props.setProperty('PRET', '8');
+  props.setProperty('PRET', '10');
 }
 /** Lignes d'un onglet en objets ({ colonne: valeur }, _ligne = numéro de ligne). */
 function lire_(table) {
@@ -93,6 +95,7 @@ function supprimer_(table, n) { classeur_().getSheetByName(table).deleteRow(n); 
 const sans_ = o => { const r = Object.assign({}, o); delete r._ligne; delete r.mdp_hash; delete r.mdp_sel; return r; };
 function uid_(p) { return p + Utilities.getUuid().replace(/-/g, '').slice(0, 10); }
 function maintenant_() { return Utilities.formatDate(new Date(), 'Europe/Paris', 'yyyy-MM-dd HH:mm'); }
+function dansJours_(n) { return Utilities.formatDate(new Date(Date.now() + n * 86400000), 'Europe/Paris', 'yyyy-MM-dd HH:mm').slice(0, 10); }
 function texte_(v, max) { return String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max || 200); }
 function normal_(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim(); }
 /** Arrondi au centième : les prix et montants acceptent deux décimales (ex. 2,50). */
@@ -174,6 +177,7 @@ const ACTIONS_ = {
   delivrerPermis: [0, (c, a) => delivrerPermis_(c, a)],
   modifierChasseur: [0, (c, a) => modifierChasseur_(c, a)],
   statutPermis: [1, (c, a) => statutPermis_(c, a)],
+  solderPermis: [0, (c, a) => solderPermis_(c, a)],
   // ressources
   enregistrerRessource: [0, (c, a) => enregistrerRessource_(c, a)],
   supprimerRessource: [1, (c, a) => supprimerRessource_(c, a)],
@@ -203,8 +207,9 @@ function donnees_(c) {
     moi: { nom: c.nom, role: c.role, admin: c.admin === '1' },
     params: { nom: p.nom, sous_titre: p.sous_titre, prix_permis: Number(p.prix_permis) || 0, coffre_depart: Number(p.coffre_depart) || 0 },
     solde: solde_(),
-    chasseurs: lire_('Chasseurs').map(sans_),
-    ressources: lire_('Ressources').map(r => Object.assign(sans_(r), { prix_achat: Number(r.prix_achat) || 0, prix_vente: Number(r.prix_vente) || 0, prix_vente_hb: Number(r.prix_vente_hb) || 0, stock: Number(r.stock) || 0, seuil: Number(r.seuil) || 0, alias: json_(r.alias, []) })),
+    races: RACES_,
+    chasseurs: lire_('Chasseurs').map(x => Object.assign(sans_(x), { reste: resteAPayer_(x), etat: etatPermis_(x) })),
+    ressources: lire_('Ressources').map(r => Object.assign(sans_(r), { prix_achat: Number(r.prix_achat) || 0, prix_vente: Number(r.prix_vente) || 0, prix_vente_hb: Number(r.prix_vente_hb) || 0, stock: Number(r.stock) || 0, seuil: Number(r.seuil) || 0, stock_max: Number(r.stock_max) || 0, alias: json_(r.alias, []) })),
     mouvements: lire_('Mouvements').map(m => Object.assign(sans_(m), { montant: Number(m.montant) || 0, quantite: m.quantite === '' ? '' : Number(m.quantite), prix_unitaire: m.prix_unitaire === '' ? '' : Number(m.prix_unitaire) })).reverse(),
     clients: lire_('Clients').map(x => Object.assign(sans_(x), { remise: Number(x.remise) || 0, prix: json_(x.prix, {}) })),
     contrats: lire_('Contrats').map(x => { const type = typeContrat_(x); return Object.assign(sans_(x), { type, lignes: json_(x.lignes, []).map(l => Object.assign(l, { sens: sensLigne_(type, l) })) }); }),
@@ -267,9 +272,12 @@ function delivrerPermis_(c, a) {
   const nom = texte_(a.nom, 60);
   if (!nom) throw new Error('Indiquez le nom du chasseur.');
   if (lire_('Chasseurs').some(x => normal_(x.nom) === normal_(nom) && x.statut !== 'retire')) throw new Error(nom + ' a déjà un permis de chasse.');
+  const race = race_(a.race);
+  if (!race) throw new Error('Choisissez la race du chasseur.');
   const prix = a.prix === '' || a.prix == null ? Number(params_().prix_permis) || 0 : montant_(a.prix, 'Prix du permis');
-  const ch = { id: uid_('c'), nom, race: texte_(a.race, 40), permis: prochainNumero_(), delivre_le: maintenant_().slice(0, 10), prix: String(prix), delivre_par: c.nom, statut: 'valide', motif: '', note: texte_(a.note, 300), mouvement: '' };
-  if (prix > 0) ch.mouvement = mouvement_(c, { type: 'permis', sens: 'entree', montant: prix, tiers: nom, libelle: 'Permis de chasse ' + ch.permis + ' — ' + nom }).id;
+  const essai = !!a.moitie && prix > 0, paye = essai ? arr2_(prix / 2) : prix;
+  const ch = { id: uid_('c'), nom, race, permis: prochainNumero_(), delivre_le: maintenant_().slice(0, 10), prix: String(prix), delivre_par: c.nom, statut: essai ? 'essai' : 'valide', motif: '', note: texte_(a.note, 300), mouvement: '', paye: String(paye), fin_essai: essai ? dansJours_(DUREE_ESSAI_) : '' };
+  if (paye > 0) ch.mouvement = mouvement_(c, { type: 'permis', sens: 'entree', montant: paye, tiers: nom, libelle: 'Permis de chasse ' + ch.permis + ' — ' + nom + (essai ? ' (première moitié, à l\'essai jusqu\'au ' + ch.fin_essai.split('-').reverse().join('/') + ')' : '') }).id;
   ecrire_('Chasseurs', ch);
   return Object.assign(donnees_(c), { nouveau: ch.id });
 }
@@ -278,7 +286,9 @@ function modifierChasseur_(c, a) {
   if (!ch) throw new Error('Chasseur introuvable.');
   const nom = texte_(a.nom, 60);
   if (!nom) throw new Error('Indiquez le nom du chasseur.');
-  Object.assign(ch, { nom, race: texte_(a.race, 40), note: texte_(a.note, 300) });
+  const race = race_(a.race) || (String(a.race) === ch.race ? ch.race : '');
+  if (!race) throw new Error('Choisissez la race du chasseur.');
+  Object.assign(ch, { nom, race, note: texte_(a.note, 300) });
   ecrire_('Chasseurs', ch);
   return donnees_(c);
 }
@@ -289,10 +299,46 @@ function statutPermis_(c, a) {
   if (a.statut === 'retire') { ch.statut = 'retire'; ch.motif = texte_(a.motif, 200) || 'Sans motif'; }
   else {
     if (lire_('Chasseurs').some(x => x.id !== ch.id && normal_(x.nom) === normal_(ch.nom) && x.statut !== 'retire')) throw new Error(ch.nom + ' a déjà un autre permis valide.');
-    ch.statut = 'valide'; ch.motif = '';
+    ch.statut = resteAPayer_(ch) > 0 ? 'essai' : 'valide'; ch.motif = '';
   }
   ecrire_('Chasseurs', ch);
   return donnees_(c);
+}
+function race_(v) { const n = normal_(v); return RACES_.find(r => normal_(r) === n) || ''; }
+/** Ce qu'il reste à payer sur le permis (0 si payé en entier ; « paye » vide = permis d'avant le paiement en deux fois). */
+function resteAPayer_(ch) { return ch.paye === '' || ch.paye == null ? 0 : Math.max(0, arr2_((Number(ch.prix) || 0) - (Number(ch.paye) || 0))); }
+/** État réel d'un permis : valide, essai (semaine en cours), expire (essai fini sans le reste payé), retire. */
+function etatPermis_(ch) {
+  if (ch.statut === 'retire') return 'retire';
+  if (resteAPayer_(ch) <= 0) return 'valide';
+  return ch.fin_essai && ch.fin_essai >= maintenant_().slice(0, 10) ? 'essai' : 'expire';
+}
+/** Le chasseur à l'essai paie la moitié restante : son permis devient valide à vie. */
+function solderPermis_(c, a) {
+  const ch = lire_('Chasseurs').find(x => x.id === String(a.id));
+  if (!ch) throw new Error('Chasseur introuvable.');
+  if (ch.statut === 'retire') throw new Error('Ce permis est retiré : rétablissez-le d\'abord.');
+  const reste = resteAPayer_(ch);
+  if (!reste) throw new Error(ch.nom + ' a déjà payé tout son permis.');
+  mouvement_(c, { type: 'permis', sens: 'entree', montant: reste, tiers: ch.nom, libelle: 'Permis de chasse ' + ch.permis + ' — ' + ch.nom + ' (seconde moitié)' });
+  Object.assign(ch, { paye: ch.prix, statut: 'valide', fin_essai: '' });
+  ecrire_('Chasseurs', ch);
+  return donnees_(c);
+}
+
+// ---------- Page publique : un commerçant vérifie qu'une personne est bien chasseur (sans compte) ----------
+function verifierChasseur(q) {
+  const cle = v => normal_(v).replace(/[^a-z0-9]/g, '');   // sans espaces ni ponctuation : « jza » trouve « J'zargo »
+  const p = params_(), brut = texte_(q, 60), n = cle(brut), chiffres = brut.replace(/\D/g, '');
+  const res = { nom: p.nom, sous_titre: p.sous_titre, resultats: [] };
+  const parPermis = /^p?\s*-?\s*\d+$/i.test(brut.trim()) && chiffres;
+  if (!parPermis && n.length < 3) return res;
+  res.resultats = lire_('Chasseurs')
+    .filter(x => parPermis ? Number(String(x.permis).replace(/\D/g, '')) === Number(chiffres) : cle(x.nom).indexOf(n) >= 0)
+    .map(x => ({ nom: x.nom, race: x.race, permis: x.permis, delivre_le: x.delivre_le, etat: etatPermis_(x), fin_essai: etatPermis_(x) === 'essai' ? x.fin_essai : '' }))
+    .sort((x, y) => (x.etat === 'retire') - (y.etat === 'retire') || x.nom.localeCompare(y.nom, 'fr'))
+    .slice(0, 6);
+  return res;
 }
 
 // Ressources de la compagnie de chasse
@@ -303,7 +349,8 @@ function enregistrerRessource_(c, a) {
   if (!nom) throw new Error('Donnez un nom à la ressource.');
   if (tous.some(x => x !== ex && normal_(x.nom) === normal_(nom))) throw new Error('« ' + nom + ' » existe déjà.');
   const r = ex || { id: uid_('r'), stock: '0', actif: '1' };
-  Object.assign(r, { nom, categorie: texte_(a.categorie, 40) || 'Divers', prix_achat: String(montant_(a.prix_achat || 0, 'Prix d\'achat')), prix_vente: String(montant_(a.prix_vente || 0, 'Prix de vente à la Brèche')), prix_vente_hb: String(montant_(a.prix_vente_hb || 0, 'Prix de vente hors Brèche')), seuil: String(entier_(a.seuil || 0, 0, 1000000, 'Seuil')), note: texte_(a.note, 300) });
+  Object.assign(r, { nom, categorie: texte_(a.categorie, 40) || 'Divers', prix_achat: String(montant_(a.prix_achat || 0, 'Prix d\'achat')), prix_vente: String(montant_(a.prix_vente || 0, 'Prix de vente à la Brèche')), prix_vente_hb: String(montant_(a.prix_vente_hb || 0, 'Prix de vente hors Brèche')), seuil: String(entier_(a.seuil || 0, 0, 1000000, 'Stock minimum')), stock_max: String(entier_(a.stock_max || 0, 0, 10000000, 'Stock maximum')), note: texte_(a.note, 300) });
+  if (Number(r.stock_max) && Number(r.stock_max) < Number(r.seuil)) throw new Error('Le stock maximum doit être plus grand que le stock minimum.');
   if (!ex && a.stock) r.stock = String(entier_(a.stock, 0, 10000000, 'Stock'));
   if (a.alias !== undefined) r.alias = JSON.stringify(aliasPropres_(a.alias, nom));
   ecrire_('Ressources', r);

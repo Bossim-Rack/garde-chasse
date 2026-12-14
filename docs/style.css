@@ -332,3 +332,33 @@ th small { font-family: 'Cormorant Garamond', serif; letter-spacing: 0; font-sty
 .combo-it > span { color: #75684f; }
 .combo-it > span b { color: var(--sylve); }
 .combo-it.creer > span { color: var(--sylve); }
+
+/* ---------- Permis payé en deux fois ---------- */
+.pastille.essai { color: #7a5a17; border-color: rgba(201, 162, 75, .6); background: rgba(233, 215, 159, .45); }
+fieldset.paiement { border: 1px solid var(--trait); border-radius: 12px; padding: 4px 14px 12px; margin: 14px 0 0; }
+fieldset.paiement legend { font-family: var(--titre); font-size: .78rem; letter-spacing: .05em; color: var(--sylve); padding: 0 6px; }
+fieldset.paiement .case { margin-top: 8px; }
+.cx-lien { margin: 18px 0 0; font-size: .98rem; }
+.cx-lien a { color: var(--sylve); }
+
+/* ---------- Page publique de vérification ---------- */
+.verif .cx-carte { width: min(520px, 100%); }
+.verif form { margin-top: 14px; }
+.verif #vf-q { font-size: 1.15rem; }
+#vf-res { margin-top: 16px; text-align: left; display: flex; flex-direction: column; gap: 12px; transition: opacity .15s; }
+#vf-res.charge { opacity: .55; }
+.vf-carte { border: 1px solid var(--trait); border-left-width: 6px; border-radius: 12px; padding: 12px 14px; background: #fffaf0; }
+.vf-carte.ok { border-left-color: var(--feuille); }
+.vf-carte.essai { border-left-color: var(--or); }
+.vf-carte.non { border-left-color: var(--rouge); background: rgba(156, 59, 48, .05); }
+.vf-etat { display: flex; gap: 8px; align-items: center; font-family: var(--titre); font-size: .85rem; letter-spacing: .04em; }
+.vf-carte.ok .vf-etat { color: #3f7d50; }
+.vf-carte.essai .vf-etat { color: #7a5a17; }
+.vf-carte.non .vf-etat { color: var(--rouge); }
+.vf-etat span { font-size: 1.1rem; }
+.vf-carte h2 { font-family: var(--titre); font-size: 1.35rem; margin: 4px 0 0; color: var(--encre); }
+.vf-meta { margin: 2px 0 0; color: var(--gris); }
+.vf-detail { margin: 6px 0 0; font-style: italic; }
+.vf-vide { border: 1px dashed var(--rouge); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; color: var(--rouge); }
+.vf-vide span { color: var(--gris); font-style: italic; }
+.chiffre small a { color: var(--sylve); }

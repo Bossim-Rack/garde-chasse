@@ -27,13 +27,20 @@
   // ---------- fenêtre ----------
   let fen = null;
   function fenetre(o) {
-    fen = o;
+    fen = o; gardeMax.vu = null;
     $('f-titre').textContent = o.titre; $('f-corps').innerHTML = o.html; $('f-erreur').textContent = '';
     $('fenetre').className = o.large ? 'large' : '';
     $('f-boutons').innerHTML = (o.boutons || [{ t: 'Fermer' }]).map((b, i) => '<button type="button" class="btn ' + (b.cls || '') + '" data-i="' + i + '">' + esc(b.t) + '</button>').join('');
     $('voile').hidden = false;
     if (o.ouvert) o.ouvert();
     const champ = $('f-corps').querySelector('input:not([type=checkbox]):not([readonly]), select, textarea'); if (champ) setTimeout(() => champ.focus(), 30);
+  }
+  /** Stock maximum : prévient quand un ajout fait dépasser le maximum ; un second clic confirme (l'échange reste permis). */
+  const tropPlein = l => l.filter(x => x.r && x.r.stock_max > 0 && x.apres > x.r.stock_max);
+  function gardeMax(l) {
+    const t = tropPlein(l); if (!t.length) return;
+    const msg = '⚠ Attention, valeur max dépassée : ' + t.map(x => x.r.nom + ' passerait à ' + fmtN(x.apres) + ' pour ' + fmtN(x.r.stock_max) + ' au maximum').join(' ; ') + '. Cliquez de nouveau pour confirmer quand même.';
+    if (gardeMax.vu === msg) return; gardeMax.vu = msg; throw new Error(msg);
   }
   function fermer() { if (typeof fermerCombo === 'function') fermerCombo(); $('voile').hidden = true; fen = null; }
   $('f-boutons').addEventListener('click', async e => {
@@ -120,6 +127,16 @@
       '<td class="num">' + (m.sens ? '<span class="' + (m.sens === 'entree' ? 'plus' : 'moins') + '">' + (m.sens === 'entree' ? '+ ' : '− ') + esc(fmtS(m.montant)) + '</span>' : '<span class="meta">—</span>') + '</td><td class="meta">' + esc(m.par) + '</td>' +
       (admin ? '<td class="act">' + (m.type !== 'permis' ? '<button class="btn petit danger" data-act="annuler" data-id="' + esc(m.id) + '" title="Annuler ce mouvement">Annuler</button>' : '') + '</td>' : '') + '</tr>';
   };
+  // permis : valide (payé en entier), essai (moitié payée, semaine en cours), expire (essai fini sans le reste), retire
+  const etatC = c => c.etat || (c.statut === 'retire' ? 'retire' : 'valide');
+  const payeC = c => num(c.prix) - num(c.reste);
+  const pastilleC = (c, long) => { const e = etatC(c);
+    return e === 'retire' ? '<span class="pastille retire" title="' + esc(c.motif) + '">Retiré</span>' + (long ? '<br><span class="meta">' + esc(c.motif) + '</span>' : '')
+      : e === 'essai' ? '<span class="pastille essai">À l\'essai jusqu\'au ' + esc(fmtD(c.fin_essai)) + '</span>' + (long ? '<br><span class="meta">Reste ' + esc(fmtS(c.reste)) + ' à payer</span>' : '')
+      : e === 'expire' ? '<span class="pastille bas">Essai terminé</span>' + (long ? '<br><span class="moins">' + esc(fmtS(c.reste)) + ' à payer</span>' : '')
+      : '<span class="pastille ok">Valide à vie</span>'; };
+  const selRace = (id, v) => { const l = (S.d.races || []).slice(); if (v && l.indexOf(v) < 0) l.push(v);
+    return '<div class="champ"><label for="' + id + '">Race</label><select id="' + id + '" required><option value="">— Choisir —</option>' + l.map(r => '<option' + (r === v ? ' selected' : '') + '>' + esc(r) + '</option>').join('') + '</select></div>'; };
   const tableMvt = (l, admin) => '<div class="defile"><table class="mvt"><thead><tr><th>Date</th><th>Type</th><th>Détail</th><th class="num">Montant</th><th>Par</th>' + (admin ? '<th></th>' : '') + '</tr></thead><tbody>' + l.map(m => ligneMvt(m, admin)).join('') + '</tbody></table></div>';
 
   R.accueil = () => {
@@ -134,9 +151,10 @@
       '<div class="chiffre"><b>' + esc(fmtS(m7.reduce((t, m) => t + signe(m), 0))) + '</b><small>de solde sur les 7 derniers jours</small></div>' +
       '<div class="chiffre"><b>' + esc(fmtS(valeur)) + '</b><small>de ressources en stock (prix de la Brèche)</small></div>' +
       ((d.contrats || []).some(k => k.statut === 'en_cours') ? '<div class="chiffre"><b>' + d.contrats.filter(k => k.statut === 'en_cours').length + '</b><small><a href="#commerce" data-act="aller" data-v="commerce">contrat(s) à livrer</a>' + (d.contrats.some(k => k.statut === 'en_cours' && k.echeance && k.echeance < ilya(0)) ? ' — <span class="moins">en retard !</span>' : '') + '</small></div>' : '') +
-      (bas.length ? '<div class="chiffre alerte"><b>' + bas.length + '</b><small>ressource' + (bas.length > 1 ? 's' : '') + ' sous le seuil : ' + esc(bas.map(r => r.nom).join(', ')) + '</small></div>' : '') + '</div>' +
+      (d.chasseurs.some(c => etatC(c) === 'expire') ? '<div class="chiffre alerte"><b>' + d.chasseurs.filter(c => etatC(c) === 'expire').length + '</b><small><a href="#chasseurs" data-act="aller" data-v="chasseurs">essai(s) de permis terminé(s)</a> : reste à payer par ' + esc(d.chasseurs.filter(c => etatC(c) === 'expire').map(c => c.nom).join(', ')) + '</small></div>' : '') +
+      (bas.length ? '<div class="chiffre alerte"><b>' + bas.length + '</b><small>produit' + (bas.length > 1 ? 's' : '') + ' à racheter, seuil minimal dans les tonneaux : ' + bas.map(r => esc(r.nom) + ' (' + fmtN(r.stock) + ' / ' + fmtN(r.seuil) + ')').join(', ') + '</small></div>' : '') + '</div>' +
       '<div class="deux"><section class="bloc"><h2>Derniers mouvements <small><a href="#tresorerie" data-act="aller" data-v="tresorerie">Toute la trésorerie</a></small></h2>' + (d.mouvements.length ? tableMvt(d.mouvements.slice(0, 8), false) : vide('Aucun mouvement pour l\'instant.')) + '</section>' +
-      '<section class="bloc"><h2>Derniers permis <small><a href="#chasseurs" data-act="aller" data-v="chasseurs">Tous les chasseurs</a></small></h2>' + (d.chasseurs.length ? '<div class="defile"><table><tbody>' + d.chasseurs.slice().sort((a, b) => b.permis.localeCompare(a.permis)).slice(0, 8).map(c => '<tr><td><span class="num-permis">' + esc(c.permis) + '</span></td><td><b>' + esc(c.nom) + '</b>' + (c.race ? ' <span class="meta">' + esc(c.race) + '</span>' : '') + '</td><td class="meta">' + esc(fmtD(c.delivre_le)) + '</td></tr>').join('') + '</tbody></table></div>' : vide('Aucun permis délivré.')) + '</section></div>';
+      '<section class="bloc"><h2>Derniers permis <small><a href="#chasseurs" data-act="aller" data-v="chasseurs">Tous les chasseurs</a></small></h2>' + (d.chasseurs.length ? '<div class="defile"><table><tbody>' + d.chasseurs.slice().sort((a, b) => b.permis.localeCompare(a.permis)).slice(0, 8).map(c => '<tr><td><span class="num-permis">' + esc(c.permis) + '</span></td><td><b>' + esc(c.nom) + '</b>' + (c.race ? ' <span class="meta">' + esc(c.race) + '</span>' : '') + '</td><td class="meta">' + esc(fmtD(c.delivre_le)) + '</td><td>' + (etatC(c) === 'valide' ? '' : pastilleC(c)) + '</td></tr>').join('') + '</tbody></table></div>' : vide('Aucun permis délivré.')) + '</section></div>';
   };
 
   R.tresorerie = () => {
@@ -181,19 +199,20 @@
   }
   R.chasseurs = () => {
     const d = S.d, admin = d.moi.admin, q = normal(S.f.cq || ''), f = S.f.cf || 'valide';
-    const l = d.chasseurs.filter(c => (f === 'tous' || (f === 'retire' ? c.statut === 'retire' : c.statut !== 'retire')) && (!q || normal(c.nom + ' ' + c.race + ' ' + c.permis + ' ' + c.note).indexOf(q) >= 0)).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
-    const valides = d.chasseurs.filter(c => c.statut !== 'retire');
-    $('page').innerHTML = entete('Chasseurs sous permis', 'Le permis de chasse est délivré à vie. Son prix (' + esc(fmtS(d.params.prix_permis)) + ' par défaut) entre dans le coffre.',
-      '<button class="btn plein" data-act="permis">+ Délivrer un permis</button>') +
-      '<div class="chiffres"><div class="chiffre"><b>' + valides.length + '</b><small>permis valides</small></div><div class="chiffre"><b>' + esc(fmtS(d.chasseurs.reduce((t, c) => t + num(c.prix), 0))) + '</b><small>encaissés pour les permis</small></div>' + (d.chasseurs.length - valides.length ? '<div class="chiffre"><b>' + (d.chasseurs.length - valides.length) + '</b><small>permis retirés</small></div>' : '') + '</div>' +
+    const l = d.chasseurs.filter(c => (f === 'tous' || (f === 'retire' ? c.statut === 'retire' : f === 'essai' ? /essai|expire/.test(etatC(c)) : c.statut !== 'retire')) && (!q || normal(c.nom + ' ' + c.race + ' ' + c.permis + ' ' + c.note).indexOf(q) >= 0)).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
+    const valides = d.chasseurs.filter(c => c.statut !== 'retire'), essais = d.chasseurs.filter(c => /essai|expire/.test(etatC(c)));
+    $('page').innerHTML = entete('Chasseurs sous permis', 'Le permis de chasse est délivré à vie. Son prix (' + esc(fmtS(d.params.prix_permis)) + ' par défaut) entre dans le coffre. Il peut être payé en deux fois : la moitié tout de suite, l\'autre au bout d\'une semaine d\'essai.',
+      '<button class="btn" data-act="lienVerif" title="Page publique où les commerçants vérifient qu\'une personne est bien chasseur">Page de vérification</button><button class="btn plein" data-act="permis">+ Délivrer un permis</button>') +
+      '<div class="chiffres"><div class="chiffre"><b>' + valides.length + '</b><small>permis valides</small></div><div class="chiffre"><b>' + esc(fmtS(d.chasseurs.reduce((t, c) => t + payeC(c), 0))) + '</b><small>encaissés pour les permis</small></div>' +
+      (essais.length ? '<div class="chiffre' + (essais.some(c => etatC(c) === 'expire') ? ' alerte' : '') + '"><b>' + essais.length + '</b><small>à l\'essai, ' + esc(fmtS(essais.reduce((t, c) => t + num(c.reste), 0))) + ' restant à encaisser</small></div>' : '') + (d.chasseurs.length - valides.length ? '<div class="chiffre"><b>' + (d.chasseurs.length - valides.length) + '</b><small>permis retirés</small></div>' : '') + '</div>' +
       tableauHonneur() +
-      '<div class="filtres">' + [['valide', 'Valides'], ['retire', 'Retirés'], ['tous', 'Tous']].map(x => '<button data-act="filtre" data-k="cf" data-v="' + x[0] + '" class="' + (x[0] === f ? 'on' : '') + '">' + x[1] + '</button>').join('') + '</div>' +
+      '<div class="filtres">' + [['valide', 'Valides'], ['essai', 'À l\'essai'], ['retire', 'Retirés'], ['tous', 'Tous']].map(x => '<button data-act="filtre" data-k="cf" data-v="' + x[0] + '" class="' + (x[0] === f ? 'on' : '') + '">' + x[1] + '</button>').join('') + '</div>' +
       '<section class="bloc"><div style="padding:12px 16px 10px"><input id="cq" type="search" placeholder="Chercher un chasseur, un n° de permis…" value="' + esc(S.f.cq || '') + '"></div>' +
       (l.length ? '<div class="defile"><table><thead><tr><th>Permis</th><th>Chasseur</th><th>Délivré le</th><th>Par</th><th class="num">Payé</th><th>Statut</th><th></th></tr></thead><tbody>' + l.map(c =>
         '<tr' + (c.statut === 'retire' ? ' class="eteint"' : '') + '><td><span class="num-permis">' + esc(c.permis) + '</span></td><td><b>' + esc(c.nom) + '</b>' + (c.race ? ' <span class="meta">' + esc(c.race) + '</span>' : '') + (c.note ? '<br><span class="meta">' + esc(c.note) + '</span>' : '') + '</td>' +
-        '<td>' + esc(fmtD(c.delivre_le)) + '</td><td class="meta">' + esc(c.delivre_par) + '</td><td class="num">' + esc(fmtS(c.prix)) + '</td>' +
-        '<td>' + (c.statut === 'retire' ? '<span class="pastille retire" title="' + esc(c.motif) + '">Retiré</span><br><span class="meta">' + esc(c.motif) + '</span>' : '<span class="pastille ok">Valide à vie</span>') + '</td>' +
-        '<td class="act"><button class="btn petit" data-act="voirPermis" data-id="' + esc(c.id) + '">Permis</button> <button class="btn petit" data-act="chasseur" data-id="' + esc(c.id) + '">Modifier</button>' + (admin ? ' <button class="btn petit' + (c.statut === 'retire' ? '' : ' danger') + '" data-act="statut" data-id="' + esc(c.id) + '">' + (c.statut === 'retire' ? 'Rétablir' : 'Retirer') + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>'
+        '<td>' + esc(fmtD(c.delivre_le)) + '</td><td class="meta">' + esc(c.delivre_par) + '</td><td class="num">' + esc(fmtS(payeC(c))) + (num(c.reste) ? '<br><small class="meta">sur ' + esc(fmtS(c.prix)) + '</small>' : '') + '</td>' +
+        '<td>' + pastilleC(c, true) + '</td>' +
+        '<td class="act">' + (num(c.reste) && c.statut !== 'retire' ? '<button class="btn petit vert" data-act="solder" data-id="' + esc(c.id) + '">Encaisser le reste</button> ' : '') + '<button class="btn petit" data-act="voirPermis" data-id="' + esc(c.id) + '">Permis</button> <button class="btn petit" data-act="chasseur" data-id="' + esc(c.id) + '">Modifier</button>' + (admin ? ' <button class="btn petit' + (c.statut === 'retire' ? '' : ' danger') + '" data-act="statut" data-id="' + esc(c.id) + '">' + (c.statut === 'retire' ? 'Rétablir' : 'Retirer') + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>'
         : vide(d.chasseurs.length ? 'Aucun chasseur ne correspond.' : 'Aucun permis délivré. Cliquez sur « + Délivrer un permis ».')) + '</section>';
     brancherRecherche('cq');
   };
@@ -208,8 +227,8 @@
       (l.length ? '<div class="defile"><table><thead><tr><th>Ressource</th><th class="num">Stock</th><th class="num">Prix d\'achat</th><th class="num">Vente Brèche</th><th class="num">Vente hors Brèche</th><th class="num">Valeur du stock<br><small>(Brèche)</small></th><th></th></tr></thead><tbody>' +
         cats.map(c => { const lc = l.filter(r => (r.categorie || 'Divers') === c).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
           const px = (v, a) => v ? esc(fmtS(v)) + (a && v !== a ? '<br><small class="' + (v > a ? 'plus' : 'moins') + '">' + (v > a ? '+' : '') + fmtN(v - a) + ' / pièce</small>' : '') : '<span class="meta">—</span>';
-          return '<tr class="cat"><td colspan="7">' + esc(c) + ' <small>' + lc.length + '</small></td></tr>' + lc.map(r => '<tr><td><b>' + esc(r.nom) + '</b>' + (r.seuil > 0 && r.stock <= r.seuil ? ' <span class="pastille bas">stock bas</span>' : '') + (r.note ? '<br><span class="meta">' + esc(r.note) + '</span>' : '') + '</td>' +
-            '<td class="num"><b>' + fmtN(r.stock) + '</b></td><td class="num">' + (r.prix_achat ? esc(fmtS(r.prix_achat)) : '<span class="meta">—</span>') + '</td><td class="num">' + px(r.prix_vente, r.prix_achat) + '</td>' +
+          return '<tr class="cat"><td colspan="7">' + esc(c) + ' <small>' + lc.length + '</small></td></tr>' + lc.map(r => '<tr><td><b>' + esc(r.nom) + '</b>' + (r.seuil > 0 && r.stock <= r.seuil ? ' <span class="pastille bas">à racheter</span>' : '') + (r.stock_max > 0 && r.stock > r.stock_max ? ' <span class="pastille retire">au-dessus du max</span>' : r.stock_max > 0 && r.stock === r.stock_max ? ' <span class="pastille ok">tonneaux pleins</span>' : '') + (r.note ? '<br><span class="meta">' + esc(r.note) + '</span>' : '') + '</td>' +
+            '<td class="num"><b>' + fmtN(r.stock) + '</b>' + (r.seuil || r.stock_max ? '<br><small class="meta">' + (r.seuil ? 'min ' + fmtN(r.seuil) : '') + (r.seuil && r.stock_max ? ' · ' : '') + (r.stock_max ? 'max ' + fmtN(r.stock_max) : '') + '</small>' : '') + '</td><td class="num">' + (r.prix_achat ? esc(fmtS(r.prix_achat)) : '<span class="meta">—</span>') + '</td><td class="num">' + px(r.prix_vente, r.prix_achat) + '</td>' +
             '<td class="num">' + px(r.prix_vente_hb, r.prix_achat) + '</td><td class="num">' + esc(fmtS(r.stock * r.prix_vente)) + '</td>' +
             '<td class="act"><button class="btn petit" data-act="ressource" data-id="' + esc(r.id) + '">Modifier</button></td></tr>').join(''); }).join('') + '</tbody></table></div>'
         : vide(tout.length ? 'Aucune ressource ne correspond.' : 'Aucune ressource. Ajoutez-en avec « + Ressource ».')) + '</section>';
@@ -319,19 +338,26 @@
       boutons: [{ t: 'Annuler' }, { t: 'Ajuster', cls: 'plein', f: async () => { maj(await api('ajusterCoffre', { reel: val('co-r'), motif: val('co-m') })); toast('Coffre ajusté.'); } }] });
   }
   function ouvrirPermis() {
+    const fin = new Date(); fin.setDate(fin.getDate() + 7);
+    const finTxt = String(fin.getDate()).padStart(2, '0') + '/' + String(fin.getMonth() + 1).padStart(2, '0') + '/' + fin.getFullYear();
     fenetre({ titre: 'Délivrer un permis de chasse', html: '<p class="aide">Le permis est valable à vie. Son prix entre dans le coffre.</p>' +
-      '<div class="rang">' + champ('pe-n', 'Nom du chasseur', '', 'maxlength="60" autocomplete="off"') + champ('pe-r', 'Race (facultatif)', '', 'maxlength="40" list="pe-races"') + '</div>' +
-      '<datalist id="pe-races">' + ['Nordique', 'Impérial', 'Brétonne', 'Rougegarde', 'Altmer', 'Bosmer', 'Dunmer', 'Orque', 'Khajiit', 'Argonien'].map(x => '<option value="' + x + '">').join('') + '</datalist>' +
-      champ('pe-p', 'Prix payé (septimes)', S.d.params.prix_permis, 'type="number" min="0" step="0.01" inputmode="decimal"') + zone('pe-no', 'Note (facultatif)', ''),
+      '<div class="rang">' + champ('pe-n', 'Nom du chasseur', '', 'maxlength="60" autocomplete="off"') + selRace('pe-r', '') + '</div>' +
+      champ('pe-p', 'Prix du permis (septimes)', S.d.params.prix_permis, 'type="number" min="0" step="0.01" inputmode="decimal"') +
+      '<fieldset class="paiement"><legend>Paiement</legend><label class="case"><input type="radio" name="pe-m" value="0" checked> Tout le prix maintenant</label>' +
+      '<label class="case"><input type="radio" name="pe-m" value="1"> La moitié maintenant, à l\'essai pendant une semaine</label><p class="aide" id="pe-t"></p></fieldset>' +
+      zone('pe-no', 'Note (facultatif)', ''),
+      ouvert: () => { const f = () => { const p = num(val('pe-p')), m = document.querySelector('input[name=pe-m]:checked').value === '1';
+        $('pe-t').innerHTML = !p ? 'Permis gratuit.' : m ? 'Encaissé aujourd\'hui : <b>' + esc(fmtS(arr2(p / 2))) + '</b>. Le chasseur est à l\'essai jusqu\'au <b>' + finTxt + '</b> et doit payer le reste (' + esc(fmtS(arr2(p - arr2(p / 2)))) + ') avant cette date.' : 'Encaissé aujourd\'hui : <b>' + esc(fmtS(p)) + '</b>.'; };
+        $('pe-p').addEventListener('input', f); document.querySelectorAll('input[name=pe-m]').forEach(x => x.addEventListener('change', f)); f(); },
       boutons: [{ t: 'Annuler' }, { t: 'Délivrer le permis', cls: 'plein', f: async () => {
-        const d = await api('delivrerPermis', { nom: val('pe-n'), race: val('pe-r'), prix: val('pe-p'), note: val('pe-no') });
+        const d = await api('delivrerPermis', { nom: val('pe-n'), race: val('pe-r'), prix: val('pe-p'), moitie: document.querySelector('input[name=pe-m]:checked').value === '1', note: val('pe-no') });
         maj(d); toast('Permis délivré.'); setTimeout(() => voirPermis(d.nouveau), 0); } }] });
   }
-  function textePermis(c) { return 'PERMIS DE CHASSE ' + c.permis + '\nTitulaire : ' + c.nom + (c.race ? ' (' + c.race + ')' : '') + '\nDélivré le ' + fmtD(c.delivre_le) + ' par ' + c.delivre_par + ' — ' + S.d.params.nom + '\nValable à vie' + (c.statut === 'retire' ? '\nRETIRÉ : ' + c.motif : ''); }
+  function textePermis(c) { return 'PERMIS DE CHASSE ' + c.permis + '\nTitulaire : ' + c.nom + (c.race ? ' (' + c.race + ')' : '') + '\nDélivré le ' + fmtD(c.delivre_le) + ' par ' + c.delivre_par + ' — ' + S.d.params.nom + '\n' + (etatC(c) === 'essai' ? 'À l\'essai jusqu\'au ' + fmtD(c.fin_essai) + ' (reste ' + fmtS(c.reste) + ' à payer)' : etatC(c) === 'expire' ? 'Essai terminé : reste ' + fmtS(c.reste) + ' à payer' : 'Valable à vie') + (c.statut === 'retire' ? '\nRETIRÉ : ' + c.motif : ''); }
   function voirPermis(id) {
     const c = S.d.chasseurs.find(x => x.id === id); if (!c) return;
     fenetre({ titre: 'Permis de chasse', html: '<div class="permis"><span class="no">' + esc(c.permis) + '</span><h3>' + esc(S.d.params.nom) + '</h3><p class="meta" style="margin:2px 0 0">Permis de chasse — valable à vie</p>' +
-      '<dl><dt>Titulaire</dt><dd>' + esc(c.nom) + '</dd>' + (c.race ? '<dt>Race</dt><dd>' + esc(c.race) + '</dd>' : '') + '<dt>Délivré le</dt><dd>' + esc(fmtD(c.delivre_le)) + '</dd><dt>Par</dt><dd>' + esc(c.delivre_par) + '</dd><dt>Statut</dt><dd>' + (c.statut === 'retire' ? '<span class="pastille retire">Retiré</span> ' + esc(c.motif) : '<span class="pastille ok">Valide</span>') + '</dd></dl></div>',
+      '<dl><dt>Titulaire</dt><dd>' + esc(c.nom) + '</dd>' + (c.race ? '<dt>Race</dt><dd>' + esc(c.race) + '</dd>' : '') + '<dt>Délivré le</dt><dd>' + esc(fmtD(c.delivre_le)) + '</dd><dt>Par</dt><dd>' + esc(c.delivre_par) + '</dd><dt>Payé</dt><dd>' + esc(fmtS(payeC(c))) + (num(c.reste) ? ' sur ' + esc(fmtS(c.prix)) : '') + '</dd><dt>Statut</dt><dd>' + pastilleC(c, true) + '</dd></dl></div>',
       boutons: [{ t: '⬇ Télécharger le PDF', cls: 'plein gauche', f: async () => { await telechargerPermis(c.id); return false; } }, { t: 'Copier le texte', f: async () => { try { await navigator.clipboard.writeText(textePermis(c)); toast('Texte du permis copié.'); } catch (e) { throw new Error('Copie impossible dans ce navigateur.'); } return false; } }, { t: 'Fermer' }] });
   }
   // ---------- Permis en PDF (parchemin elfique) : dessiné dans la page, photographié, mis dans un A4 ----------
@@ -341,14 +367,14 @@
   function htmlPermis(c) {
     const d = new Date(c.delivre_le + 'T12:00:00'), date = isNaN(d) ? fmtD(c.delivre_le) : d.getDate() + (d.getDate() === 1 ? 'er' : '') + ' ' + MOIS[d.getMonth()] + ' ' + d.getFullYear();
     const feuille = '<svg xmlns="http://www.w3.org/2000/svg" width="76" height="76" viewBox="0 0 40 40"><path d="M20 3 C30 11 30 27 20 37 C10 27 10 11 20 3 Z" fill="#7fa36f"/><path d="M20 5 V35 M20 13 L15 10 M20 19 L13 15 M20 25 L14 22 M20 13 L25 10 M20 19 L27 15 M20 25 L26 22" stroke="#3f5f3a" stroke-width="1" fill="none" stroke-linecap="round"/></svg>';
-    const retire = c.statut === 'retire';
+    const retire = c.statut === 'retire', essai = !retire && num(c.reste) > 0;
     return '<div class="grain"></div><div class="cadre"><div class="cadre2"></div></div>' + [1, 2, 3, 4].map(i => '<div class="coin c' + i + '">' + feuille + '</div>').join('') +
       '<div class="page"><div class="embleme"><svg xmlns="http://www.w3.org/2000/svg" width="113" height="113" viewBox="0 0 64 64"><circle cx="32" cy="32" r="29" fill="#21402f" stroke="#a47f32" stroke-width="1.6"/><circle cx="32" cy="32" r="25" fill="none" stroke="#c9a24b" stroke-width=".6" stroke-dasharray="1 3"/><path d="M32 12 C44 22 44 38 32 52 C20 38 20 22 32 12 Z" fill="#8fbf95"/><path d="M32 14 V50 M32 24 L26 20 M32 31 L24 26 M32 38 L25 34 M32 24 L38 20 M32 31 L40 26 M32 38 L39 34" stroke="#21402f" stroke-width="1.4" fill="none" stroke-linecap="round"/><path d="M46 14 A10 10 0 1 0 50 26 A8 8 0 1 1 46 14 Z" fill="#ecdcaa"/></svg></div>' +
       '<h1>Permis de chasse</h1><p class="sous">' + esc(S.d.params.nom.toUpperCase()) + '</p><div class="orn">❦ ⁂ ❦</div><div class="no">N° ' + esc(c.permis) + '</div>' +
       '<p style="margin-top:30px">Par la présente, le garde forestier atteste que</p><span class="nom">' + esc(c.nom) + '</span>' + (c.race ? '<p>de race ' + esc(c.race.toLowerCase()) + ',</p>' : '') +
       '<p>est autorisé à chasser le gibier des forêts, des plaines et des monts, dans le respect des lois de la chasse et des consignes des gardes.</p>' +
-      '<p>Ce permis lui est délivré le ' + esc(date) + ', moyennant la somme de ' + esc(fmtS(c.prix)) + '. Il doit pouvoir être présenté à tout garde qui en fait la demande.</p>' +
-      '<div><span class="vie' + (retire ? ' retire' : '') + '">' + (retire ? 'Permis retiré — ' + esc(c.motif) : 'Valable à vie') + '</span></div>' +
+      '<p>Ce permis lui est délivré le ' + esc(date) + ', moyennant ' + (essai ? 'un premier versement de ' + esc(fmtS(payeC(c))) + ' sur ' + esc(fmtS(c.prix)) : 'la somme de ' + esc(fmtS(c.prix))) + '. Il doit pouvoir être présenté à tout garde qui en fait la demande.</p>' +
+      '<div><span class="vie' + (retire || essai ? ' retire' : '') + '">' + (retire ? 'Permis retiré — ' + esc(c.motif) : essai ? 'À l\'essai jusqu\'au ' + esc(fmtD(c.fin_essai)) : 'Valable à vie') + '</span></div>' +
       '<div class="bas"><div class="sceau">Sceau de la<br>garde forestière<br><small>(à apposer)</small></div><div class="sig"><span class="main">Enorial</span><div class="trait"><b>Enorial</b>Garde forestier</div></div></div></div>';
   }
   async function telechargerPermis(id) {
@@ -368,12 +394,22 @@
   }
   function ouvrirChasseur(id) {
     const c = S.d.chasseurs.find(x => x.id === id); if (!c) return;
-    fenetre({ titre: c.nom + ' — ' + c.permis, html: '<div class="rang">' + champ('ch-n', 'Nom', c.nom, 'maxlength="60"') + champ('ch-r', 'Race', c.race, 'maxlength="40"') + '</div>' + zone('ch-no', 'Note', c.note),
+    fenetre({ titre: c.nom + ' — ' + c.permis, html: '<div class="rang">' + champ('ch-n', 'Nom', c.nom, 'maxlength="60"') + selRace('ch-r', c.race) + '</div>' + zone('ch-no', 'Note', c.note),
       boutons: [{ t: 'Annuler' }, { t: 'Enregistrer', cls: 'plein', f: async () => { maj(await api('modifierChasseur', { id, nom: val('ch-n'), race: val('ch-r'), note: val('ch-no') })); toast('Fiche mise à jour.'); } }] });
+  }
+  function ouvrirSolde(id) {
+    const c = S.d.chasseurs.find(x => x.id === id); if (!c) return;
+    fenetre({ titre: 'Fin de l\'essai de ' + c.nom, html: '<p>' + esc(c.nom) + ' a payé ' + esc(fmtS(payeC(c))) + ' sur ' + esc(fmtS(c.prix)) + '. En encaissant les <b>' + esc(fmtS(c.reste)) + '</b> restants, le permis ' + esc(c.permis) + ' devient valide à vie.</p>' + (etatC(c) === 'expire' ? '<p class="aide">La semaine d\'essai est terminée depuis le ' + esc(fmtD(c.fin_essai)) + '.</p>' : ''),
+      boutons: [{ t: 'Annuler' }, { t: 'Encaisser ' + fmtS(c.reste), cls: 'vert', f: async () => { maj(await api('solderPermis', { id })); toast('Permis de ' + c.nom + ' payé en entier.'); } }] });
+  }
+  const lienVerif = () => location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '') + 'verifier.html';
+  function ouvrirLienVerif() {
+    fenetre({ titre: 'Page de vérification', html: '<p>Les commerçants peuvent vérifier sur cette page qu\'une personne est bien chasseur de la Brèche, sans compte : ils tapent son nom ou son numéro de permis.</p><p class="aide">Elle n\'affiche que le nom, la race, le numéro et l\'état du permis : rien sur les paiements, les notes ou la trésorerie.</p>' + champ('lv-u', 'Adresse à donner', lienVerif(), 'readonly'),
+      boutons: [{ t: 'Copier l\'adresse', cls: 'plein', f: async () => { try { await navigator.clipboard.writeText(lienVerif()); toast('Adresse copiée.'); } catch (e) { throw new Error('Copie impossible dans ce navigateur.'); } } }, { t: 'Ouvrir', f: async () => { window.open(lienVerif(), '_blank', 'noopener'); return false; } }, { t: 'Fermer' }] });
   }
   function ouvrirStatut(id) {
     const c = S.d.chasseurs.find(x => x.id === id); if (!c) return;
-    if (c.statut === 'retire') return fenetre({ titre: 'Rétablir le permis de ' + c.nom, html: '<p>Le permis ' + esc(c.permis) + ' redevient valide. Aucun nouveau paiement n\'est demandé.</p>', boutons: [{ t: 'Annuler' }, { t: 'Rétablir', cls: 'plein', f: async () => { maj(await api('statutPermis', { id, statut: 'valide' })); toast('Permis rétabli.'); } }] });
+    if (c.statut === 'retire') return fenetre({ titre: 'Rétablir le permis de ' + c.nom, html: '<p>Le permis ' + esc(c.permis) + ' redevient valide. Aucun nouveau paiement n\'est demandé' + (num(c.reste) ? ', mais il reste ' + esc(fmtS(c.reste)) + ' à payer sur le permis' : '') + '.</p>', boutons: [{ t: 'Annuler' }, { t: 'Rétablir', cls: 'plein', f: async () => { maj(await api('statutPermis', { id, statut: 'valide' })); toast('Permis rétabli.'); } }] });
     fenetre({ titre: 'Retirer le permis de ' + c.nom, html: '<p class="aide">Le prix payé reste acquis. Le permis pourra être rétabli plus tard.</p>' + champ('st-m', 'Motif', '', 'maxlength="200" placeholder="Ex. : braconnage dans la réserve"'),
       boutons: [{ t: 'Annuler' }, { t: 'Retirer le permis', cls: 'danger', f: async () => { maj(await api('statutPermis', { id, statut: 'retire', motif: val('st-m') })); toast('Permis retiré.'); } }] });
   }
@@ -384,12 +420,12 @@
       '<fieldset class="cadre-prix"><legend>Prix à l\'unité</legend><div class="rang trois">' + champ('re-pa', 'Achat', r ? r.prix_achat : 0, 'type="number" min="0" step="0.01" inputmode="decimal"', 'septimes') +
         champ('re-pv', 'Vente à la Brèche', r ? r.prix_vente : 0, 'type="number" min="0" step="0.01" inputmode="decimal"', 'septimes') + champ('re-ph', 'Vente hors Brèche', r ? r.prix_vente_hb : 0, 'type="number" min="0" step="0.01" inputmode="decimal"', 'septimes') + '</div>' +
         '<p class="marges">Marge par pièce : <b id="re-marge"></b> à la Brèche · <b id="re-marge2"></b> hors Brèche</p></fieldset>' +
-      '<div class="rang">' + (r ? '<div class="champ stock-actuel"><span class="lib">Stock actuel</span><b>' + fmtN(r.stock) + '</b><small>Acheter, Vendre ou Inventaire pour le changer</small></div>' : champ('re-s', 'Stock de départ', 0, 'type="number" min="0" step="1" inputmode="numeric"')) + champ('re-se', 'Seuil d\'alerte', r ? r.seuil : 0, 'type="number" min="0" step="1" inputmode="numeric"', 'pièces') + '</div>' +
+      '<div class="rang">' + (r ? '<div class="champ stock-actuel"><span class="lib">Stock actuel</span><b>' + fmtN(r.stock) + '</b><small>Acheter, Vendre ou Inventaire pour le changer</small></div>' : champ('re-s', 'Stock de départ', 0, 'type="number" min="0" step="1" inputmode="numeric"')) + '</div><div class="rang">' + champ('re-se', 'Stock minimum (à racheter en dessous)', r ? r.seuil : 0, 'type="number" min="0" step="1" inputmode="numeric"', 'pièces') + champ('re-mx', 'Stock maximum (0 = pas de limite)', r ? r.stock_max : 0, 'type="number" min="0" step="1" inputmode="numeric"', 'pièces') + '</div>' +
       champ('re-al', 'Autres noms (facultatif)', r ? (r.alias || []).join(', ') : '', 'maxlength="600" placeholder="Ex. : Deer Hide, Peau de cerf (Fine) — séparés par des virgules"') +
       zone('re-no', 'Note (facultatif)', r && r.note) + '<p class="aide">Les autres noms servent à reconnaître la ressource sur les captures d\'écran (objets restés en anglais, noms abrégés…).</p>',
       ouvert: () => { const m = () => [['re-pv', 're-marge'], ['re-ph', 're-marge2']].forEach(([v, o]) => { const d = num($(v).value) - num($('re-pa').value); $(o).textContent = (d > 0 ? '+ ' : '') + fmtS(d); $(o).className = d > 0 ? 'plus' : d < 0 ? 'moins' : ''; }); ['re-pa', 're-pv', 're-ph'].forEach(k => $(k).addEventListener('input', m)); m(); },
       boutons: (r && S.d.moi.admin ? [{ t: 'Supprimer', cls: 'danger gauche', confirmer: 'Confirmer la suppression', f: async () => { maj(await api('supprimerRessource', { id })); toast('Ressource retirée.'); } }] : [])
-        .concat([{ t: 'Annuler' }, { t: 'Enregistrer', cls: 'plein', f: async () => { maj(await api('enregistrerRessource', { id: r ? r.id : '', nom: val('re-n'), categorie: val('re-c'), prix_achat: val('re-pa'), prix_vente: val('re-pv'), prix_vente_hb: val('re-ph'), alias: val('re-al'), stock: val('re-s'), seuil: val('re-se'), note: val('re-no') })); toast(r ? 'Ressource mise à jour.' : 'Ressource ajoutée.'); } }]) });
+        .concat([{ t: 'Annuler' }, { t: 'Enregistrer', cls: 'plein', f: async () => { maj(await api('enregistrerRessource', { id: r ? r.id : '', nom: val('re-n'), categorie: val('re-c'), prix_achat: val('re-pa'), prix_vente: val('re-pv'), prix_vente_hb: val('re-ph'), alias: val('re-al'), stock: val('re-s'), seuil: val('re-se'), stock_max: val('re-mx'), note: val('re-no') })); toast(r ? 'Ressource mise à jour.' : 'Ressource ajoutée.'); } }]) });
   }
   /** Achat ou vente de plusieurs ressources : le prix de la fiche est proposé, on peut le négocier. */
   /** Produit tapé dans une ligne : nom exact ou autre nom (alias), sans tenir compte des accents ni des majuscules. */
@@ -475,7 +511,9 @@
       '<p class="total" id="e-total"></p>',
       ouvert: () => {
         const calc = () => { let t = 0;
-          $('e-lignes').querySelectorAll('tr').forEach(tr => { const q = num(tr.querySelector('.e-q').value), p = num(tr.querySelector('.e-p').value); tr.querySelector('.e-t').textContent = q ? fmtS(q * p) : ''; t += q * p; });
+          $('e-lignes').querySelectorAll('tr').forEach(tr => { const q = num(tr.querySelector('.e-q').value), p = num(tr.querySelector('.e-p').value); tr.querySelector('.e-t').textContent = q ? fmtS(q * p) : ''; t += q * p;
+            const r = resLigne(tr), info = tr.querySelector('.e-info');
+            if (sens === 'achat' && r && r.stock_max) { const trop = r.stock + q > r.stock_max; info.classList.toggle('trop', trop); info.textContent = (r.categorie || 'Divers') + ' · ' + fmtN(r.stock) + ' en stock / ' + fmtN(r.stock_max) + ' max' + (trop ? ' — ⚠ attention, valeur max dépassée (' + fmtN(r.stock + q) + ')' : ''); } });
           $('e-total').innerHTML = esc(fmtS(t)) + '<small>' + (sens === 'achat' ? 'sortira du coffre (reste ' + esc(fmtS(S.d.solde - t)) + ')' : 'entrera dans le coffre') + '</small>'; };
         // le prix proposé suit le lieu de vente, tant qu'on ne l'a pas changé à la main
         document.querySelectorAll('.lieux button').forEach(b => b.onclick = () => { lieu = b.dataset.lieu; ecrire('gc-lieu', lieu);
@@ -512,6 +550,7 @@
           if (sens !== 'achat') throw new Error('« ' + txt + ' » n\'existe pas dans les ressources.');
           return { nom: txt, categorie: (tr.querySelector('.e-cat') || {}).value || 'Divers', quantite: q, prix: p }; }).filter(Boolean);
         if (!lignes.length) throw new Error('Ajoutez au moins un produit avec une quantité.');
+        if (sens === 'achat') { const aj = {}; lignes.filter(l => l.id).forEach(l => { aj[l.id] = (aj[l.id] || 0) + num(l.quantite); }); gardeMax(Object.keys(aj).map(id => ({ r: res(id), apres: res(id).stock + aj[id] }))); }
         maj(await api('echange', { sens, lieu, chasseur: sens === 'achat' ? val('e-ch') : '', client: sens === 'vente' ? val('e-cl') : '', tiers: val('e-tiers'), lignes }));
         toast(sens === 'achat' ? 'Achat enregistré : stock et coffre à jour.' : 'Vente ' + (lieu === 'hors' ? 'hors Brèche' : 'à la Brèche') + ' enregistrée : stock et coffre à jour.'); } }] });
   }
@@ -523,6 +562,7 @@
       boutons: [{ t: 'Annuler' }, { t: 'Enregistrer l\'inventaire', cls: 'plein', f: async () => {
         const lignes = [...document.querySelectorAll('.inv')].filter(i => num(i.value) !== (res(i.dataset.id) || {}).stock).map(i => ({ id: i.dataset.id, stock: i.value }));
         if (!lignes.length) throw new Error('Aucune quantité n\'a changé.');
+        gardeMax(lignes.map(l => ({ r: res(l.id), apres: num(l.stock) })).filter(x => x.r && x.apres > x.r.stock));
         maj(await api('inventaire', { lignes, motif: val('inv-m') })); toast('Inventaire enregistré (' + lignes.length + ' ressource(s)).'); } }] });
   }
   function ouvrirCompte(nom) {
@@ -673,6 +713,8 @@
       boutons: [{ t: 'Annuler' }, { t: k.type === 'vente' ? 'Livrer' : k.type === 'achat' ? 'Réceptionner' : 'Échanger', cls: 'vert', f: async () => {
         const lignes = [...$('lv').querySelectorAll('tr[data-r]')].map(tr => ({ id: tr.dataset.r, quantite: tr.querySelector('.lv-q').value })).filter(l => num(l.quantite) > 0);
         if (!lignes.length && !(ech && num(val('lv-c')))) throw new Error('Indiquez au moins une quantité.');
+        if (k.type !== 'vente') { const aj = {}; [...$('lv').querySelectorAll('tr[data-r]')].filter(tr => tr.dataset.s !== 'donne').forEach(tr => { aj[tr.dataset.r] = (aj[tr.dataset.r] || 0) + num(tr.querySelector('.lv-q').value); });
+          gardeMax(Object.keys(aj).filter(id => aj[id] > 0 && res(id)).map(id => ({ r: res(id), apres: res(id).stock + aj[id] }))); }
         const d = ech ? await api('echangerContrat', { id: k.id, lignes, complement: val('lv-c'), sensComplement: val('lv-cs') })
           : await api('echange', { sens: k.type, lieu: k.type === 'vente' ? k.lieu || 'breche' : '', client: k.client, contrat: k.id, lignes });
         maj(d);
@@ -1000,6 +1042,7 @@
     // noms lus choisis à la main (ex. nom anglais) : retenus sur le produit pour les prochaines captures
     const alias = (CAP.lignes || []).filter(capNomAppris).map(l => ({ id: l.produit, lu: capNomAppris(l) }));
     if (!lignes.length && !alias.length) return false;
+    gardeMax(Object.keys(stocks).map(id => ({ r: res(id), apres: num(stocks[id].apres) })).filter(x => x.r && x.apres > x.r.stock));
     maj(await api('inventaireCapture', { lignes, alias, motif: CAP.mode === 'ajouter' ? 'capture ajoutée au stock' : 'capture d\'écran' }));
     if (!lignes.length) { toast('Noms retenus : ' + alias.length + ' ressource(s) seront reconnues aux prochaines captures.'); CAP.fichiers = []; CAP.lignes = null; return; }
     toast(lignes.length + ' changement(s) appliqué(s) au stock.');
@@ -1019,6 +1062,8 @@
     else if (a === 'voirPermis') voirPermis(id);
     else if (a === 'chasseur') ouvrirChasseur(id);
     else if (a === 'statut') ouvrirStatut(id);
+    else if (a === 'solder') ouvrirSolde(id);
+    else if (a === 'lienVerif') ouvrirLienVerif();
     else if (a === 'ressource') ouvrirRessource(id);
     else if (a === 'echange') ouvrirEchange(v);
     else if (a === 'gibier') ouvrirEchange('achat', id);
