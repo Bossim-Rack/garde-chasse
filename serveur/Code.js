@@ -16,7 +16,8 @@ const TABLES = {
   Mouvements: ['id', 'date', 'type', 'sens', 'montant', 'ressource', 'quantite', 'prix_unitaire', 'tiers', 'libelle', 'par', 'groupe', 'lieu', 'chasseur', 'client', 'contrat'],   // lieu d'une vente : breche / hors ; chasseur : id du chasseur à qui l'on rachète son gibier ; client / contrat : vente à un client régulier, livraison d'un contrat
   Clients:    ['id', 'nom', 'genre', 'contact', 'remise', 'prix', 'note', 'actif', 'localite'],   // prix : prix spéciaux { id ressource : prix } (JSON) ; remise : % sur les autres ressources
   Contrats:   ['id', 'numero', 'client', 'cree_le', 'echeance', 'lieu', 'statut', 'lignes', 'note', 'par', 'type'],   // type : vente / achat / echange ; statut : en_cours / livre / clos / annule ; lignes : [{ ressource, sens (donne / recoit), quantite, prix, livre }] (JSON)
-  Parametres: ['cle', 'valeur']
+  Parametres: ['cle', 'valeur'],
+  Journal:    ['id', 'date', 'par', 'action', 'detail', 'changements', 'annule', 'annule_par', 'annule_le']   // traçabilité : chaque action et les lignes qu'elle a changées (avant / après), pour pouvoir l'effacer
 };
 const PARAMETRES_DEFAUT_ = { nom: 'Garde chasse', sous_titre: 'Registre du garde forestier', prix_permis: '500', coffre_depart: '0' };
 const RESSOURCES_DEPART_ = [
@@ -51,7 +52,7 @@ function classeur_() { return SpreadsheetApp.getActiveSpreadsheet(); }
 /** Crée les onglets manquants (et les colonnes ajoutées depuis), puis les données de départ la première fois. */
 function preparer_() {
   const props = PropertiesService.getScriptProperties();
-  if (props.getProperty('PRET') === '10') return;
+  if (props.getProperty('PRET') === '11') return;
   const ss = classeur_();
   Object.keys(TABLES).forEach(n => {
     const f = ss.getSheetByName(n) || ss.insertSheet(n), cols = TABLES[n];
@@ -64,7 +65,7 @@ function preparer_() {
     if (!lire_('Comptes').length) ecrire_('Comptes', { nom: 'Enorial', role: 'Garde forestier', admin: '1', actif: '1', mdp_hash: '', mdp_sel: '' }, 'nom');
     if (!lire_('Ressources').length) RESSOURCES_DEPART_.forEach(r => ecrire_('Ressources', { id: uid_('r'), nom: r[0], categorie: r[1], prix_achat: '0', prix_vente: '0', stock: '0', seuil: '0', actif: '1', note: '' }));
   }
-  props.setProperty('PRET', '10');
+  props.setProperty('PRET', '11');
 }
 /** Lignes d'un onglet en objets ({ colonne: valeur }, _ligne = numéro de ligne). */
 function lire_(table) {
@@ -87,11 +88,15 @@ function ecrire_(table, o, cle) {
   const ligne = ent.map(c => (c && o[c] != null ? o[c] : ''));
   let n = o._ligne;
   if (!n && o[cle]) { const ex = lire_(table).find(x => x[cle] === String(o[cle])); if (ex) n = ex._ligne; }
+  if (JRN_ && table !== 'Journal') noter_(table, n ? lire_(table).find(x => x._ligne === n) || null : null, o);
   if (n) f.getRange(n, 1, 1, ligne.length).setValues([ligne]);
   else { f.appendRow(ligne); o._ligne = f.getLastRow(); }
   return o;
 }
-function supprimer_(table, n) { classeur_().getSheetByName(table).deleteRow(n); }
+function supprimer_(table, n) {
+  if (JRN_ && table !== 'Journal') { const av = lire_(table).find(x => x._ligne === n); if (av) noter_(table, av, null); }
+  classeur_().getSheetByName(table).deleteRow(n);
+}
 const sans_ = o => { const r = Object.assign({}, o); delete r._ligne; delete r.mdp_hash; delete r.mdp_sel; return r; };
 function uid_(p) { return p + Utilities.getUuid().replace(/-/g, '').slice(0, 10); }
 function maintenant_() { return Utilities.formatDate(new Date(), 'Europe/Paris', 'yyyy-MM-dd HH:mm'); }
@@ -191,7 +196,9 @@ const ACTIONS_ = {
   echangerContrat: [0, (c, a) => echangerContrat_(c, a)],
   // administration
   enregistrerCompte: [1, (c, a) => enregistrerCompte_(c, a)],
-  parametres: [1, (c, a) => parametres_(c, a)]
+  parametres: [1, (c, a) => parametres_(c, a)],
+  // traçabilité
+  annulerJournal: [1, (c, a) => annulerJournal_(c, a)]
 };
 function appel(jeton, action, args) {
   const def = ACTIONS_[action];
@@ -199,7 +206,89 @@ function appel(jeton, action, args) {
   const c = compteDe_(jeton);
   if (def[0] && c.admin !== '1') throw new Error('Réservé à l\'administrateur.');
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
-  try { return def[1](c, args || {}); } finally { lock.releaseLock(); }
+  JRN_ = action === 'donnees' ? null : [];
+  try {
+    const r = def[1](c, args || {});
+    if (JRN_) { journaliser_(c, action, args || {}, JRN_); if (r && r.moi) r.journal = journalPublic_(); }
+    return r;
+  } finally { JRN_ = null; lock.releaseLock(); }
+}
+
+// ---------- Traçabilité : journal des actions, chacune peut être effacée (ses changements sont défaits) ----------
+let JRN_ = null;   // changements de l'action en cours : [{ t: table, k: clé, av: ligne avant (null = créée), ap: ligne après (null = supprimée) }]
+const JOURNAL_JOURS_ = 90;
+const NON_EFFACABLES_ = { monMotDePasse: 1, annulerJournal: 1 };
+const LIB_ACTIONS_ = { operation: 'Opération de trésorerie', ajusterCoffre: 'Ajustement du coffre', annulerMouvement: 'Mouvement annulé', delivrerPermis: 'Permis délivré', modifierChasseur: 'Fiche de chasseur modifiée', statutPermis: 'Permis retiré ou rétabli', solderPermis: 'Reste du permis encaissé',
+  enregistrerRessource: 'Ressource enregistrée', supprimerRessource: 'Ressource supprimée', echange: 'Achat / vente', inventaire: 'Inventaire', inventaireCapture: 'Inventaire par capture', enregistrerClient: 'Client enregistré', enregistrerContrat: 'Contrat enregistré',
+  statutContrat: 'Contrat clos ou rouvert', echangerContrat: 'Échange de contrat', enregistrerCompte: 'Compte enregistré', parametres: 'Réglages modifiés', monMotDePasse: 'Mot de passe changé', annulerJournal: 'Action effacée' };
+const cleDe_ = t => t === 'Comptes' ? 'nom' : t === 'Parametres' ? 'cle' : 'id';
+const copie_ = o => { if (!o) return null; const r = Object.assign({}, o); delete r._ligne; delete r._nouveau; return r; };
+function noter_(t, av, ap) {
+  const k = String((ap || av)[cleDe_(t)]), ex = JRN_.find(x => x.t === t && x.k === k);
+  if (ex) ex.ap = copie_(ap); else JRN_.push({ t, k, av: copie_(av), ap: copie_(ap) });
+}
+const nomLigne_ = (t, o) => o ? (t === 'Mouvements' ? o.libelle : t === 'Contrats' ? 'contrat ' + o.numero : t === 'Parametres' ? o.cle : o.nom) || '' : '';
+function decrire_(action, a, ch) {
+  let lib = LIB_ACTIONS_[action] || action;
+  if (action === 'echange') lib = a.contrat ? (a.sens === 'achat' ? 'Réception de contrat' : 'Livraison de contrat') : a.sens === 'achat' ? 'Achat' : 'Vente';
+  if (action === 'operation') lib = a.sens === 'sortie' ? 'Dépense' : 'Recette';
+  const mv = ch.filter(x => x.t === 'Mouvements' && (!x.av || !x.ap)).map(x => (x.ap ? '' : 'annulé : ') + nomLigne_('Mouvements', x.ap || x.av));
+  const liste = l => l.slice(0, 4).join(' ; ') + (l.length > 4 ? ' … (+' + (l.length - 4) + ')' : '');
+  if (mv.length) return (action === 'operation' ? lib + ' — ' : '') + liste(mv);   // les libellés des mouvements disent déjà tout (« Vente à la Brèche — Peau de loup × 3 »)
+  const noms = [...new Set(ch.map(x => nomLigne_(x.t, x.ap || x.av)).filter(Boolean))];
+  return lib + (noms.length ? ' — ' + liste(noms) : '');
+}
+function journaliser_(c, action, a, ch) {
+  ch = ch.filter(x => (x.av || x.ap) && JSON.stringify(x.av) !== JSON.stringify(x.ap));
+  if (!ch.length && action !== 'monMotDePasse') return;
+  ecrire_('Journal', { id: uid_('j'), date: maintenant_(), par: c.nom, action, detail: a.__detail || decrire_(action, a, ch), changements: NON_EFFACABLES_[action] ? '[]' : JSON.stringify(ch), annule: '', annule_par: '', annule_le: '' });
+  // on ne garde que les 90 derniers jours (au plus 20 lignes retirées à la fois)
+  const limite = dansJours_(-JOURNAL_JOURS_);
+  lire_('Journal').filter(x => x.date.slice(0, 10) < limite).slice(0, 20).sort((p, q) => q._ligne - p._ligne).forEach(x => supprimer_('Journal', x._ligne));
+}
+const CHAMPS_CACHES_ = { mdp_hash: 1, mdp_sel: 1 };
+/** Ce que l'action a changé, en lignes lisibles. */
+function resumer_(ch) {
+  return ch.map(x => {
+    const nom = nomLigne_(x.t, x.ap || x.av) || x.k;
+    if (!x.av) return x.t + ' : ajout de ' + nom;
+    if (!x.ap) return x.t + ' : suppression de ' + nom;
+    const f = Object.keys(Object.assign({}, x.av, x.ap)).filter(k => !CHAMPS_CACHES_[k] && String(x.av[k] == null ? '' : x.av[k]) !== String(x.ap[k] == null ? '' : x.ap[k]))
+      .map(k => { const p = String(x.av[k] == null ? '' : x.av[k]), q = String(x.ap[k] == null ? '' : x.ap[k]); return k + (p.length > 40 || q.length > 40 ? ' modifié' : ' : ' + (p || '∅') + ' → ' + (q || '∅')); });
+    return x.t + ' : ' + nom + (f.length ? ' (' + f.join(', ') + ')' : (CHAMPS_CACHES_.mdp_hash && x.t === 'Comptes' ? ' (mot de passe)' : ''));
+  });
+}
+function journalPublic_() {
+  return lire_('Journal').slice(-400).reverse().map(x => { const ch = json_(x.changements, []);
+    return { id: x.id, date: x.date, par: x.par, action: x.action, detail: x.detail, annule: x.annule === '1', annule_par: x.annule_par, annule_le: x.annule_le, effacable: ch.length > 0 && !NON_EFFACABLES_[x.action], resume: resumer_(ch) }; });
+}
+/** Efface une action : chaque ligne qu'elle a changée revient comme avant, sans écraser ce qui a été changé depuis (le stock est corrigé de l'écart). */
+function annulerJournal_(c, a) {
+  const e = lire_('Journal').find(x => x.id === String(a.id));
+  if (!e) throw new Error('Action introuvable dans le journal.');
+  if (e.annule === '1') throw new Error('Cette action a déjà été effacée.');
+  const ch = json_(e.changements, []);
+  if (!ch.length || NON_EFFACABLES_[e.action]) throw new Error('Cette action ne peut pas être effacée.');
+  const gardes = [], txt = v => String(v == null ? '' : v);
+  ch.slice().reverse().forEach(x => {
+    const k = cleDe_(x.t), cur = lire_(x.t).find(r => r[k] === x.k);
+    if (!x.av) { if (cur) supprimer_(x.t, cur._ligne); return; }           // créée par l'action : on la retire
+    if (!x.ap) { if (!cur) ecrire_(x.t, Object.assign({}, x.av), k); return; }   // supprimée par l'action : on la remet
+    if (!cur) { gardes.push(nomLigne_(x.t, x.av) + ' (supprimé depuis)'); return; }
+    const n = Object.assign({}, cur);
+    Object.keys(x.av).forEach(f => {
+      const av = txt(x.av[f]), ap = txt(x.ap[f]), co = txt(cur[f]);
+      if (av === ap || co === av) return;
+      if (co === ap) n[f] = x.av[f];
+      else if (f === 'stock' || f === 'paye') n[f] = String(Math.max(0, arr2_((Number(co) || 0) - ((Number(ap) || 0) - (Number(av) || 0)))));
+      else gardes.push(nomLigne_(x.t, cur) + ' : ' + f);
+    });
+    ecrire_(x.t, n, k);
+  });
+  Object.assign(e, { annule: '1', annule_par: c.nom, annule_le: maintenant_() });
+  ecrire_('Journal', e);
+  a.__detail = 'Action effacée — ' + e.detail + ' (du ' + e.date.split(' ')[0].split('-').reverse().join('/') + ' par ' + e.par + ')';
+  return Object.assign(donnees_(c), { gardes });
 }
 function donnees_(c) {
   const p = params_();
@@ -213,6 +302,7 @@ function donnees_(c) {
     mouvements: lire_('Mouvements').map(m => Object.assign(sans_(m), { montant: Number(m.montant) || 0, quantite: m.quantite === '' ? '' : Number(m.quantite), prix_unitaire: m.prix_unitaire === '' ? '' : Number(m.prix_unitaire) })).reverse(),
     clients: lire_('Clients').map(x => Object.assign(sans_(x), { remise: Number(x.remise) || 0, prix: json_(x.prix, {}) })),
     contrats: lire_('Contrats').map(x => { const type = typeContrat_(x); return Object.assign(sans_(x), { type, lignes: json_(x.lignes, []).map(l => Object.assign(l, { sens: sensLigne_(type, l) })) }); }),
+    journal: journalPublic_(),
     comptes: c.admin === '1' ? lire_('Comptes').map(x => Object.assign(sans_(x), { aMdp: !!x.mdp_hash })) : []
   };
 }

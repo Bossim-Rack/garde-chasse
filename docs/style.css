@@ -362,3 +362,14 @@ fieldset.paiement .case { margin-top: 8px; }
 .vf-vide { border: 1px dashed var(--rouge); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; color: var(--rouge); }
 .vf-vide span { color: var(--gris); font-style: italic; }
 .chiffre small a { color: var(--sylve); }
+
+/* ---------- Traçabilité ---------- */
+.jrn-outils { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 16px 10px; }
+.jrn-outils input[type=search] { flex: 1 1 260px; }
+.jrn-outils select { flex: 0 1 200px; width: auto; }
+.jrn-outils .case { margin: 0; }
+table.jrn td:first-child { white-space: nowrap; }
+table.jrn details { margin-top: 4px; font-size: .9rem; color: var(--gris); }
+table.jrn summary { cursor: pointer; font-style: italic; }
+table.jrn ul, .jrn-liste { margin: 4px 0 0; padding-left: 18px; }
+.jrn-liste { max-height: 220px; overflow: auto; color: var(--gris); }

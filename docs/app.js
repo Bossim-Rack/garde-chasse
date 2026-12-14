@@ -103,7 +103,7 @@
   }
 
   // ---------- pages ----------
-  const PAGES = [['accueil', 'Accueil'], ['tresorerie', 'Trésorerie'], ['chasseurs', 'Chasseurs'], ['ressources', 'Ressources'], ['commerce', 'Commerce'], ['comptes', 'Comptes', true]];
+  const PAGES = [['accueil', 'Accueil'], ['tresorerie', 'Trésorerie'], ['chasseurs', 'Chasseurs'], ['ressources', 'Ressources'], ['commerce', 'Commerce'], ['tracabilite', 'Traçabilité'], ['comptes', 'Comptes', true]];
   const R = {};
   function dessiner() {
     const d = S.d; if (!d) return;
@@ -309,6 +309,31 @@
         : vide('Aucun client régulier. Ajoutez la Châtellerie, les tavernes, la boucherie… avec « + Client », et donnez-leur des prix spéciaux si besoin.')) + '</section>';
   };
 
+  R.tracabilite = () => {
+    const d = S.d, admin = d.moi.admin, j = d.journal || [], q = normal(S.f.jq || ''), qui = S.f.jp || '', voirEff = S.f.je === '1';
+    const gens = [...new Set(j.map(x => x.par))].sort((a, b) => a.localeCompare(b, 'fr'));
+    const l = j.filter(x => (voirEff || !x.annule) && (!qui || x.par === qui) && (!q || normal(x.detail + ' ' + x.par + ' ' + x.resume.join(' ')).indexOf(q) >= 0));
+    $('page').innerHTML = entete('Traçabilité', 'Toutes les actions faites dans le registre, des plus récentes aux plus anciennes (90 derniers jours).' + (admin ? ' En cas d\'erreur, « Effacer » défait l\'action : le stock, le coffre et les fiches reviennent comme avant.' : '')) +
+      '<section class="bloc"><div class="jrn-outils"><input id="jq" type="search" placeholder="Chercher une action, un produit, un nom…" value="' + esc(S.f.jq || '') + '">' +
+      '<select id="jp" aria-label="Personne"><option value="">Tout le monde</option>' + gens.map(g => '<option' + (g === qui ? ' selected' : '') + '>' + esc(g) + '</option>').join('') + '</select>' +
+      '<label class="case"><input type="checkbox" id="je"' + (voirEff ? ' checked' : '') + '> Voir les actions effacées</label></div>' +
+      (l.length ? '<div class="defile"><table class="jrn"><thead><tr><th>Date</th><th>Par</th><th>Action</th><th></th></tr></thead><tbody>' + l.map(x =>
+        '<tr' + (x.annule ? ' class="eteint"' : '') + '><td class="meta">' + esc(fmtD(x.date)) + '</td><td>' + esc(x.par) + '</td><td>' + (x.annule ? '<s>' + esc(x.detail) + '</s><br><span class="pastille retire">Effacée par ' + esc(x.annule_par) + ' le ' + esc(fmtD(x.annule_le)) + '</span>' : esc(x.detail)) +
+        (x.resume.length ? '<details><summary>' + x.resume.length + ' changement' + (x.resume.length > 1 ? 's' : '') + '</summary><ul>' + x.resume.map(r => '<li>' + esc(r) + '</li>').join('') + '</ul></details>' : '') + '</td>' +
+        '<td class="act">' + (admin && x.effacable && !x.annule ? '<button class="btn petit danger" data-act="effacer" data-id="' + esc(x.id) + '">Effacer</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>'
+        : vide(j.length ? 'Aucune action ne correspond.' : 'Aucune action enregistrée pour l\'instant.')) + '</section>';
+    brancherRecherche('jq');
+    $('jp').onchange = () => { S.f.jp = $('jp').value; dessiner(); };
+    $('je').onchange = () => { S.f.je = $('je').checked ? '1' : ''; dessiner(); };
+  };
+  function ouvrirEffacer(id) {
+    const x = (S.d.journal || []).find(y => y.id === id); if (!x) return;
+    fenetre({ titre: 'Effacer cette action ?', html: '<p><b>' + esc(x.detail) + '</b><br><span class="meta">' + esc(fmtD(x.date)) + ' — ' + esc(x.par) + '</span></p>' +
+      '<p class="aide">Ce que l\'action a changé est défait :</p><ul class="jrn-liste">' + x.resume.map(r => '<li>' + esc(r) + '</li>').join('') + '</ul>' +
+      '<p class="aide">Ce qui a été modifié depuis par d\'autres actions est gardé ; le stock est corrigé de la quantité de cette action. L\'action reste visible dans le journal, barrée.</p>',
+      boutons: [{ t: 'Annuler' }, { t: 'Effacer l\'action', cls: 'danger', f: async () => { const d = await api('annulerJournal', { id }); maj(d);
+        toast(d.gardes && d.gardes.length ? 'Action effacée. Gardé car changé depuis : ' + d.gardes.join(', ') : 'Action effacée : tout est revenu comme avant.'); } }] });
+  }
   R.comptes = () => {
     const d = S.d;
     $('page').innerHTML = entete('Comptes et réglages', 'Qui peut se connecter au registre. L\'administrateur gère les comptes, les réglages, annule des mouvements et retire des permis.',
@@ -1063,6 +1088,7 @@
     else if (a === 'chasseur') ouvrirChasseur(id);
     else if (a === 'statut') ouvrirStatut(id);
     else if (a === 'solder') ouvrirSolde(id);
+    else if (a === 'effacer') ouvrirEffacer(id);
     else if (a === 'lienVerif') ouvrirLienVerif();
     else if (a === 'ressource') ouvrirRessource(id);
     else if (a === 'echange') ouvrirEchange(v);
